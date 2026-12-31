@@ -1,0 +1,11 @@
+ALTER TABLE mills
+    ADD COLUMN address VARCHAR(500) NULL,
+    ADD COLUMN gstin VARCHAR(15) NULL,
+    ADD COLUMN phone VARCHAR(30) NULL,
+    ADD COLUMN bank_name VARCHAR(160) NULL,
+    ADD COLUMN bank_account_number VARCHAR(80) NULL,
+    ADD COLUMN bank_ifsc VARCHAR(11) NULL,
+    ADD COLUMN logo_filename VARCHAR(255) NULL,
+    ADD COLUMN logo_content_type VARCHAR(100) NULL,
+    ADD COLUMN logo_data MEDIUMBLOB NULL;
+

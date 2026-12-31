@@ -149,13 +149,30 @@ export interface PurchaseDraft {
   driverName: string; driverMobile: string; remarks: string;
   items: Array<{
     varietyId: number; expectedQuantityKg: number; rate: number; rateUnit: string;
-    bagWeightKg: number | null; bagCount: number | null;
+    bagWeightKg: number | null; bagCount: number | null; rateConfirmed: boolean;
   }>;
   chargeCodes: string[];
+  chargeValues: Array<{ code: string; rate: number; confirmed: boolean; confirmationReason: string | null }>;
+}
+
+export interface PreviousPurchaseRate {
+  purchaseDate: string;
+  purchaseNumber: string;
+  rate: number;
+  rateUnit: string;
+  bagWeightKg: number | null;
 }
 
 export async function fetchPurchaseLookups(): Promise<PurchaseLookups> {
   const { data } = await http.get<ApiResponse<PurchaseLookups>>('/purchases/lookups');
+  return data.data;
+}
+
+export async function fetchPreviousPurchaseRate(supplierId: number, varietyId: number,
+                                                purchaseDate: string): Promise<PreviousPurchaseRate | null> {
+  const { data } = await http.get<ApiResponse<PreviousPurchaseRate | null>>('/purchases/rate-reference', {
+    params: { supplierId, varietyId, purchaseDate },
+  });
   return data.data;
 }
 

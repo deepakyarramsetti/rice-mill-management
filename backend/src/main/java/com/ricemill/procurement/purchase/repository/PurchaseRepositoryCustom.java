@@ -4,6 +4,7 @@ import com.ricemill.procurement.purchase.dto.CreatePurchaseRequest;
 import com.ricemill.procurement.purchase.dto.PurchaseSummary;
 import com.ricemill.procurement.purchase.dto.MasterLookup;
 import com.ricemill.procurement.purchase.dto.QualityRule;
+import com.ricemill.procurement.purchase.dto.PreviousPurchaseRate;
 import com.ricemill.procurement.purchase.dto.WeighbridgeRow;
 import com.ricemill.procurement.purchase.entity.ChargeRule;
 import com.ricemill.procurement.purchase.entity.CommissionRule;
@@ -36,6 +37,9 @@ public interface PurchaseRepositoryCustom extends NativeSqlAccess {
     boolean hasActiveMaster(long id, long millId, String type);
 
     ChargeRule findChargeRule(long millId, String code);
+
+    PreviousPurchaseRate findPreviousRate(long millId, long supplierId, long varietyId,
+                                          LocalDate beforeDate);
 
     CommissionRule findBrokerCommissionRule(long brokerId, long millId);
 

@@ -12,6 +12,8 @@ import com.ricemill.procurement.purchase.dto.PaddyLotDto;
 import com.ricemill.procurement.purchase.dto.PaddyStockSummary;
 import com.ricemill.procurement.purchase.dto.PaddyStockTransaction;
 import com.ricemill.procurement.purchase.dto.PurchaseChargeDto;
+import com.ricemill.procurement.purchase.dto.PurchaseChargeValueRequest;
+import com.ricemill.procurement.purchase.dto.PreviousPurchaseRate;
 import com.ricemill.procurement.purchase.dto.PurchaseDetail;
 import com.ricemill.procurement.purchase.dto.PurchaseItemDto;
 import com.ricemill.procurement.purchase.dto.PurchaseItemRequest;
@@ -122,6 +124,14 @@ public class PurchaseService {
             masterLookups("WAREHOUSE", "PADDY"), masterLookups("CHARGE_TYPE", null));
     }
 
+    @Transactional(readOnly = true)
+    public PreviousPurchaseRate previousRate(long supplierId, long varietyId, LocalDate purchaseDate) {
+        validateMaster(supplierId, "SUPPLIER", "An active supplier is required.");
+        validateMaster(varietyId, "VARIETY", "An active paddy variety is required.");
+        if (purchaseDate == null) throw badRequest("A purchase date is required.");
+        return database.findPreviousRate(millId, supplierId, varietyId, purchaseDate);
+    }
+
     @Transactional
     public PurchaseDetail create(CreatePurchaseRequest request) {
         validatePurchaseRequest(request);
@@ -136,12 +146,12 @@ public class PurchaseService {
             validateItem(item);
             validateMaster(item.varietyId(), "VARIETY", "Every purchase line needs an active paddy variety.");
         }
-        validateChargeCodes(request.chargeCodes());
+        validateChargeCodes(request.chargeCodes(), request.chargeValues());
 
         BigDecimal expected = request.items().stream().map(PurchaseItemRequest::expectedQuantityKg)
             .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
         String purchaseNumber = documentNumbers.nextNumber(millId, "PUR", request.purchaseDate());
-        List<ChargeRule> charges = chargeCodes(request.chargeCodes()).stream().map(this::loadChargeRule).toList();
+        List<ChargeRule> charges = resolveChargeRules(request);
         long purchaseId = database.createDraft(millId, purchaseNumber, request, expected, actorId, charges);
         audit(purchaseId, "PURCHASE_CREATED", null, "DRAFT", null);
         return detail(purchaseId);
@@ -162,10 +172,10 @@ public class PurchaseService {
             validateItem(item);
             validateMaster(item.varietyId(), "VARIETY", "Every purchase line needs an active paddy variety.");
         }
-        validateChargeCodes(request.chargeCodes());
+        validateChargeCodes(request.chargeCodes(), request.chargeValues());
         BigDecimal expected = request.items().stream().map(PurchaseItemRequest::expectedQuantityKg)
             .reduce(BigDecimal.ZERO, BigDecimal::add).setScale(4, RoundingMode.HALF_UP);
-        List<ChargeRule> charges = chargeCodes(request.chargeCodes()).stream().map(this::loadChargeRule).toList();
+        List<ChargeRule> charges = resolveChargeRules(request);
         database.updateDraft(id, millId, request, expected, charges);
         audit(id, "PURCHASE_DRAFT_UPDATED", "DRAFT", "DRAFT", null);
         return detail(id);
@@ -257,9 +267,29 @@ public class PurchaseService {
         periodLocks.assertWritable(millId, purchase.purchaseDate(), null);
         validateQualityGrade(request.gradeId());
         QualityAdjustment adjustment = matchQualityRules(request);
+        if (request.overrideRateDeductionPerKg() != null || request.overrideWeightDeductionPercent() != null) {
+            if (blank(request.overrideReason())) {
+                throw badRequest("A reason is required when overriding the suggested quality deduction.");
+            }
+            BigDecimal overrideRate = request.overrideRateDeductionPerKg() == null
+                ? adjustment.ratePerKg() : request.overrideRateDeductionPerKg();
+            BigDecimal overrideWeight = request.overrideWeightDeductionPercent() == null
+                ? adjustment.weightPercent() : request.overrideWeightDeductionPercent();
+            if (overrideRate.signum() < 0 || overrideWeight.signum() < 0
+                || overrideWeight.compareTo(BigDecimal.valueOf(100)) >= 0) {
+                throw badRequest("Overridden quality deductions must be non-negative and weight cut must be below 100 percent.");
+            }
+            adjustment = new QualityAdjustment(overrideRate, overrideWeight, adjustment.matchedRulesJson());
+        }
+        boolean hasOverride = request.overrideRateDeductionPerKg() != null
+            || request.overrideWeightDeductionPercent() != null;
         database.update(PurchaseSqlStatements.PURCHASE_023, millId, id, request.moisturePercent(), request.foreignMaterialPercent(), request.damagedGrainPercent(),
             request.gradeId(), "PENDING", null, adjustment.ratePerKg(),
-            adjustment.weightPercent(), adjustment.matchedRulesJson(), clean(request.remarks()), currentUserId());
+            adjustment.weightPercent(), adjustment.matchedRulesJson(), clean(request.remarks()), currentUserId(),
+            hasOverride ? request.overrideRateDeductionPerKg() : null,
+            hasOverride ? request.overrideWeightDeductionPercent() : null,
+            hasOverride ? clean(request.overrideReason()) : null,
+            hasOverride ? currentUserId() : null);
         transition(purchase, "FIRST_WEIGHMENT_DONE", "QUALITY_INSPECTED", "PURCHASE_QUALITY_INSPECTED", null);
         return detail(id);
     }
@@ -617,14 +647,8 @@ public class PurchaseService {
                 rs.getString("borne_by"), rs.getBigDecimal("rate")), purchaseId);
         BigDecimal total = ZERO;
         for (ChargeCalculation charge : charges) {
-            BigDecimal amount = switch (charge.rateBasis()) {
-                case "FIXED" -> charge.rate();
-                case "PER_KG" -> weightKg.multiply(charge.rate());
-                case "PER_QUINTAL" -> weightKg.movePointLeft(2).multiply(charge.rate());
-                case "PERCENTAGE" -> baseAmount.multiply(charge.rate()).movePointLeft(2);
-                default -> throw badRequest("A selected purchase charge has an unsupported rate basis.");
-            };
-            amount = amount.setScale(4, RoundingMode.HALF_UP);
+            BigDecimal amount = PurchaseRules.purchaseChargeAmount(
+                weightKg, baseAmount, charge.rate(), charge.rateBasis());
             database.update(PurchaseSqlStatements.PURCHASE_065, amount, charge.id());
             if ("MILL".equals(charge.borneBy())) total = total.add(amount);
             else if ("SUPPLIER".equals(charge.borneBy())) total = total.subtract(amount);
@@ -702,6 +726,9 @@ public class PurchaseService {
             || item.expectedQuantityKg().signum() <= 0 || item.rate() == null || item.rate().signum() < 0) {
             throw badRequest("Purchase line variety, expected quantity, and non-negative rate are required.");
         }
+        if (!item.rateConfirmed()) {
+            throw badRequest("Confirm the purchase rate on every paddy line.");
+        }
         String unit = normalizeRateUnit(item.rateUnit());
         if ("PER_BAG".equals(unit) && (item.bagWeightKg() == null || item.bagWeightKg().signum() <= 0)) {
             throw badRequest("A positive configured bag weight is required for a per-bag rate.");
@@ -776,14 +803,37 @@ public class PurchaseService {
         }
     }
 
-    private void validateChargeCodes(List<String> codes) {
+    private void validateChargeCodes(List<String> codes, List<PurchaseChargeValueRequest> values) {
         if (codes == null) return;
         if (codes.size() > 30) throw badRequest("Purchase charge selection is invalid.");
         if (codes.stream().anyMatch(PurchaseService::blank)
             || codes.stream().map(code -> code.trim().toUpperCase(Locale.ROOT)).distinct().count() != codes.size()) {
             throw badRequest("Purchase charge codes must be non-empty and unique.");
         }
-        for (String code : codes) loadChargeRule(code);
+        Map<String, PurchaseChargeValueRequest> valueByCode = values == null ? Map.of()
+            : values.stream().collect(java.util.stream.Collectors.toMap(
+                value -> value.code().trim().toUpperCase(Locale.ROOT),
+                value -> value));
+        for (String code : codes) {
+            String normalized = code.trim().toUpperCase(Locale.ROOT);
+            ChargeRule rule = loadChargeRule(normalized);
+            PurchaseChargeValueRequest value = valueByCode.get(normalized);
+            if (value == null || !value.confirmed() || value.rate() == null || value.rate().signum() < 0) {
+                throw badRequest("Enter and confirm a non-negative value for every selected purchase charge.");
+            }
+        }
+    }
+
+    private List<ChargeRule> resolveChargeRules(CreatePurchaseRequest request) {
+        Map<String, PurchaseChargeValueRequest> valueByCode = request.chargeValues() == null ? Map.of()
+            : request.chargeValues().stream().collect(java.util.stream.Collectors.toMap(
+                value -> value.code().trim().toUpperCase(Locale.ROOT), value -> value));
+        return chargeCodes(request.chargeCodes()).stream().map(code -> {
+            ChargeRule rule = loadChargeRule(code);
+            PurchaseChargeValueRequest value = valueByCode.get(code.trim().toUpperCase(Locale.ROOT));
+            return new ChargeRule(rule.id(), rule.code(), rule.name(), rule.rateBasis(),
+                value == null ? rule.rate() : value.rate(), rule.borneBy());
+        }).toList();
     }
 
     private List<String> chargeCodes(List<String> codes) {

@@ -40,6 +40,8 @@ public class PurchaseItemEntity {
     private BigDecimal baseAmount;
     @Column(name = "deduction_amount", nullable = false)
     private BigDecimal deductionAmount = BigDecimal.ZERO;
+    @Column(name = "rate_confirmed", nullable = false)
+    private boolean rateConfirmed;
 
     protected PurchaseItemEntity() {}
 
@@ -53,6 +55,7 @@ public class PurchaseItemEntity {
         this.rateUnit = rateUnit;
         this.bagWeightKg = bagWeightKg;
         this.bagCount = bagCount;
+        this.rateConfirmed = false;
     }
 
     public Long getId() { return id; }
@@ -69,6 +72,8 @@ public class PurchaseItemEntity {
     public BigDecimal getRateDeduction() { return rateDeduction; }
     public BigDecimal getBaseAmount() { return baseAmount; }
     public BigDecimal getDeductionAmount() { return deductionAmount; }
+    public boolean isRateConfirmed() { return rateConfirmed; }
+    public void setRateConfirmed(boolean rateConfirmed) { this.rateConfirmed = rateConfirmed; }
 
     public void complete(BigDecimal finalWeight, BigDecimal payableWeight, BigDecimal rateDeduction,
                          BigDecimal baseAmount, BigDecimal deductionAmount) {

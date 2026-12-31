@@ -8,6 +8,8 @@ import { loadCurrentUser, refreshAccessToken } from '../features/auth/authApi';
 const LoginPage = lazy(() => import('../features/auth/LoginPage'));
 const DashboardPage = lazy(() => import('../features/dashboard/DashboardPage'));
 const RolesPage = lazy(() => import('../features/admin/RolesPage'));
+const UsersPage = lazy(() => import('../features/admin/UsersPage'));
+const MillSettingsPage = lazy(() => import('../features/admin/MillSettingsPage'));
 const MastersPage = lazy(() => import('../features/masters/MastersPage'));
 const ChangePasswordPage = lazy(() => import('../features/auth/ChangePasswordPage'));
 const PurchasesPage = lazy(() => import('../features/purchases/PurchasesPage'));
@@ -76,6 +78,8 @@ export const router = createBrowserRouter([
       { index: true, element: <Navigate to="/dashboard" replace /> },
       { path: 'dashboard', element: <Suspense fallback={<PageFallback />}><DashboardPage /></Suspense> },
       { path: 'admin/roles', element: <RequirePermission permission="USER_MANAGE"><RolesPage /></RequirePermission> },
+      { path: 'admin/users', element: <RequirePermission permission="USER_MANAGE"><UsersPage /></RequirePermission> },
+      { path: 'admin/mill-settings', element: <RequirePermission permission="USER_MANAGE"><MillSettingsPage /></RequirePermission> },
       { path: 'masters', element: <RequirePermission permission="MASTER_DATA_VIEW"><MastersPage /></RequirePermission> },
       { path: 'purchases', element: <RequirePermission permission="PURCHASE_VIEW"><PurchasesPage /></RequirePermission> },
       { path: 'production', element: <RequirePermission permission="PRODUCTION_VIEW"><ProductionPage /></RequirePermission> },

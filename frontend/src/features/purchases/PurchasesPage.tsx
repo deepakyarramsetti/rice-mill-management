@@ -30,16 +30,21 @@ interface PurchaseLineForm {
   rateUnit: string;
   bagWeightKg: string;
   bagCount: string;
+  rateConfirmed: boolean;
 }
 interface DraftForm {
   purchaseDate: string; supplierId: string; brokerId: string; vehicleNumber: string;
   driverName: string; driverMobile: string; remarks: string; chargeCodes: string[]; items: PurchaseLineForm[];
+  chargeValues: Record<string, { rate: string; confirmed: boolean; reason: string }>;
 }
 interface ActionForm {
   weightKg: string; weightType: string; remarks: string; moisturePercent: string;
   foreignMaterialPercent: string; damagedGrainPercent: string; gradeId: string;
   warehouseId: string; lineWeightsKg: Record<number, string>;
   reason: string;
+  overrideRateDeductionPerKg: string;
+  overrideWeightDeductionPercent: string;
+  overrideReason: string;
 }
 interface RuleForm {
   code: string; name: string; metric: string; minimumValue: string; maximumValue: string;
@@ -48,15 +53,18 @@ interface RuleForm {
 
 const emptyLine = (): PurchaseLineForm => ({
   varietyId: '', expectedQuantityKg: '', rate: '', rateUnit: 'PER_QUINTAL', bagWeightKg: '', bagCount: '',
+  rateConfirmed: false,
 });
 const emptyDraft = (): DraftForm => ({
   purchaseDate: new Date().toISOString().slice(0, 10), supplierId: '', brokerId: '', vehicleNumber: '',
   driverName: '', driverMobile: '', remarks: '', chargeCodes: [], items: [emptyLine()],
+  chargeValues: {},
 });
 const emptyAction = (): ActionForm => ({
   weightKg: '', weightType: 'LOADED', remarks: '', moisturePercent: '', foreignMaterialPercent: '',
   damagedGrainPercent: '', gradeId: '', warehouseId: '',
   lineWeightsKg: {}, reason: '',
+  overrideRateDeductionPerKg: '', overrideWeightDeductionPercent: '', overrideReason: '',
 });
 const emptyRule = (): RuleForm => ({
   code: '', name: '', metric: 'MOISTURE', minimumValue: '', maximumValue: '',
@@ -102,6 +110,13 @@ const toDraft = (form: DraftForm): PurchaseDraft => ({
     rateUnit: item.rateUnit,
     bagWeightKg: item.bagWeightKg ? Number(item.bagWeightKg) : null,
     bagCount: item.bagCount ? Number(item.bagCount) : null,
+    rateConfirmed: item.rateConfirmed,
+  })),
+  chargeValues: form.chargeCodes.map((code) => ({
+    code,
+    rate: Number(form.chargeValues[code]?.rate ?? 0),
+    confirmed: form.chargeValues[code]?.confirmed ?? false,
+    confirmationReason: form.chargeValues[code]?.reason.trim() || null,
   })),
 });
 
@@ -270,7 +285,8 @@ export default function PurchasesPage() {
   const updateLine = (index: number, field: keyof PurchaseLineForm, value: string) => {
     setDraft((current) => ({
       ...current,
-      items: current.items.map((line, lineIndex) => lineIndex === index ? { ...line, [field]: value } : line),
+      items: current.items.map((line, lineIndex) => lineIndex === index
+        ? { ...line, [field]: field === 'rateConfirmed' ? value === 'true' : value } : line),
     }));
   };
   const openAction = (nextAction: WorkflowAction) => {
@@ -305,6 +321,11 @@ export default function PurchasesPage() {
         damagedGrainPercent: Number(actionForm.damagedGrainPercent),
         gradeId: actionForm.gradeId ? Number(actionForm.gradeId) : null,
         remarks: actionForm.remarks,
+        overrideRateDeductionPerKg: actionForm.overrideRateDeductionPerKg
+          ? Number(actionForm.overrideRateDeductionPerKg) : null,
+        overrideWeightDeductionPercent: actionForm.overrideWeightDeductionPercent
+          ? Number(actionForm.overrideWeightDeductionPercent) : null,
+        overrideReason: actionForm.overrideReason.trim() || null,
       };
     } else if (action === 'reject') {
       body = { reason: actionForm.reason };
@@ -363,10 +384,14 @@ export default function PurchasesPage() {
       driverMobile: purchase.driverMobile ?? '',
       remarks: purchase.remarks ?? '',
       chargeCodes: purchase.charges.map((charge) => charge.code),
+      chargeValues: Object.fromEntries(purchase.charges.map((charge) => [charge.code, {
+        rate: String(charge.rate), confirmed: true, reason: '',
+      }])),
       items: purchase.items.map((item) => ({
         varietyId: String(item.varietyId), expectedQuantityKg: String(item.expectedQuantityKg),
         rate: String(item.rate), rateUnit: item.rateUnit, bagWeightKg: item.bagWeightKg == null ? '' : String(item.bagWeightKg),
         bagCount: item.bagCount == null ? '' : String(item.bagCount),
+        rateConfirmed: true,
       })),
     });
     setDraftError('');
@@ -375,7 +400,9 @@ export default function PurchasesPage() {
   const submitDraft = () => {
     if (!draft.purchaseDate || !draft.supplierId || !draft.vehicleNumber.trim()
       || draft.items.some((item) => !item.varietyId || !item.expectedQuantityKg || !item.rate
-        || (item.rateUnit === 'PER_BAG' && !item.bagWeightKg))) {
+        || !item.rateConfirmed || (item.rateUnit === 'PER_BAG' && !item.bagWeightKg))
+      || draft.chargeCodes.some((code) => !draft.chargeValues[code]?.confirmed
+        || draft.chargeValues[code]?.rate === '')) {
       setDraftError('Complete the date, supplier, vehicle, and every purchase line before saving.');
       return;
     }
@@ -744,6 +771,9 @@ export default function PurchasesPage() {
                       onChange={(event) => updateLine(index, 'expectedQuantityKg', event.target.value)} />
                     <TextField label="Rate" type="number" value={line.rate}
                       onChange={(event) => updateLine(index, 'rate', event.target.value)} />
+                    <FormControlLabel control={<Checkbox checked={line.rateConfirmed}
+                      onChange={(event) => updateLine(index, 'rateConfirmed', event.target.checked ? 'true' : 'false')} />}
+                      label="Confirm this purchase rate" />
                     <FormControl fullWidth size="small"><InputLabel>Rate unit</InputLabel>
                       <Select label="Rate unit" value={line.rateUnit} onChange={(event) => updateLine(index, 'rateUnit', event.target.value)}>
                         <MenuItem value="PER_QUINTAL">Per quintal</MenuItem><MenuItem value="PER_KG">Per kg</MenuItem>
@@ -766,9 +796,33 @@ export default function PurchasesPage() {
                 control={<Checkbox checked={draft.chargeCodes.includes(charge.code)} onChange={(event) => setDraft((current) => ({
                   ...current, chargeCodes: event.target.checked
                     ? [...current.chargeCodes, charge.code] : current.chargeCodes.filter((code) => code !== charge.code),
+                  chargeValues: event.target.checked
+                    ? { ...current.chargeValues, [charge.code]: current.chargeValues[charge.code] ?? { rate: '', confirmed: false, reason: '' } }
+                    : current.chargeValues,
                 }))} />}
                 label={charge.name} />)}
             </Stack>
+            {draft.chargeCodes.map((code) => {
+              const charge = (lookups.data?.charges ?? []).find((item) => item.code === code);
+              const value = draft.chargeValues[code] ?? { rate: '', confirmed: false, reason: '' };
+              return <Card variant="outlined" key={code}><CardContent>
+                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+                  <Typography sx={{ minWidth: 180, alignSelf: 'center' }} fontWeight={700}>{charge?.name ?? code}</Typography>
+                  <TextField label="Charge value" type="number" value={value.rate}
+                    onChange={(event) => setDraft((current) => ({ ...current, chargeValues: {
+                      ...current.chargeValues, [code]: { ...value, rate: event.target.value },
+                    } }))} />
+                  <TextField label="Confirmation reason (optional)" value={value.reason}
+                    onChange={(event) => setDraft((current) => ({ ...current, chargeValues: {
+                      ...current.chargeValues, [code]: { ...value, reason: event.target.value },
+                    } }))} />
+                  <FormControlLabel control={<Checkbox checked={value.confirmed}
+                    onChange={(event) => setDraft((current) => ({ ...current, chargeValues: {
+                      ...current.chargeValues, [code]: { ...value, confirmed: event.target.checked },
+                    } }))} />} label="Confirm value" />
+                </Stack>
+              </CardContent></Card>;
+            })}
             <TextField label="Remarks" multiline minRows={2} value={draft.remarks}
               onChange={(event) => setDraft((current) => ({ ...current, remarks: event.target.value }))} />
           </Stack>
@@ -822,6 +876,15 @@ export default function PurchasesPage() {
               </Stack>
               <LookupSelect label="Quality grade (optional)" value={actionForm.gradeId} rows={lookups.data?.grades ?? []} optional
                 onChange={(value) => setActionForm((current) => ({ ...current, gradeId: value }))} />
+              <Alert severity="warning">Override suggested cuts only when authorized. Leave both override values blank to use the suggested rules.</Alert>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5}>
+                <TextField label="Override rate cut (₹/kg)" type="number" value={actionForm.overrideRateDeductionPerKg}
+                  onChange={(event) => setActionForm((current) => ({ ...current, overrideRateDeductionPerKg: event.target.value }))} />
+                <TextField label="Override weight cut (%)" type="number" value={actionForm.overrideWeightDeductionPercent}
+                  onChange={(event) => setActionForm((current) => ({ ...current, overrideWeightDeductionPercent: event.target.value }))} />
+              </Stack>
+              <TextField label="Override reason" multiline value={actionForm.overrideReason}
+                onChange={(event) => setActionForm((current) => ({ ...current, overrideReason: event.target.value }))} />
               <TextField label="Inspection remarks" multiline value={actionForm.remarks}
                 onChange={(event) => setActionForm((current) => ({ ...current, remarks: event.target.value }))} />
             </>}
@@ -840,6 +903,18 @@ export default function PurchasesPage() {
                 onChange={(event) => setActionForm((current) => ({
                   ...current, lineWeightsKg: { ...current.lineWeightsKg, [item.lineNumber]: event.target.value },
                 }))} />)}
+                <Card variant="outlined"><CardContent>
+                  <Typography variant="h3">Confirm full breakdown</Typography>
+                  {selected?.items.map((item) => <Typography key={item.lineNumber} variant="body2">
+                    Line {item.lineNumber}: {item.varietyName} · {item.rateUnit.replaceAll('_', ' ').toLowerCase()} · rate {item.rate}
+                  </Typography>)}
+                  {selected?.charges.map((charge) => <Typography key={charge.code} variant="body2">
+                    {charge.name}: {charge.rateBasis.replaceAll('_', ' ')} at {charge.rate}
+                  </Typography>)}
+                  {selected?.qualityInspection && <Typography variant="body2">
+                    Quality cut: {selected.qualityInspection.rateDeductionPerKg} ₹/kg and {selected.qualityInspection.weightDeductionPercent}% weight
+                  </Typography>}
+                </CardContent></Card>
             </>}
             {action === 'cancel' && <TextField required label="Cancellation reason" multiline minRows={2}
               value={actionForm.reason} onChange={(event) => setActionForm((current) => ({ ...current, reason: event.target.value }))} />}

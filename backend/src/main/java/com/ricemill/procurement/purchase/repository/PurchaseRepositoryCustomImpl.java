@@ -6,9 +6,11 @@ import com.ricemill.security.entity.UserEntity;
 import com.ricemill.procurement.repository.NativeSqlAccessImpl;
 import com.ricemill.procurement.purchase.dto.CreatePurchaseRequest;
 import com.ricemill.procurement.purchase.dto.PurchaseSummary;
+import com.ricemill.procurement.purchase.dto.PurchaseChargeValueRequest;
 import com.ricemill.procurement.purchase.dto.PurchaseItemRequest;
 import com.ricemill.procurement.purchase.dto.MasterLookup;
 import com.ricemill.procurement.purchase.dto.QualityRule;
+import com.ricemill.procurement.purchase.dto.PreviousPurchaseRate;
 import com.ricemill.procurement.purchase.dto.WeighbridgeRow;
 import com.ricemill.procurement.purchase.entity.ChargeRule;
 import com.ricemill.procurement.purchase.entity.CommissionRule;
@@ -43,7 +45,7 @@ public class PurchaseRepositoryCustomImpl extends NativeSqlAccessImpl implements
         entityManager.persist(purchase);
         entityManager.flush();
         persistItems(purchase.getId(), request.items());
-        persistCharges(purchase.getId(), charges);
+        persistCharges(purchase.getId(), charges, request.chargeValues());
         return purchase.getId();
     }
 
@@ -62,7 +64,7 @@ public class PurchaseRepositoryCustomImpl extends NativeSqlAccessImpl implements
         entityManager.createQuery("delete from PurchaseChargeEntity c where c.purchaseId = :purchaseId")
             .setParameter("purchaseId", id).executeUpdate();
         persistItems(id, request.items());
-        persistCharges(id, charges);
+        persistCharges(id, charges, request.chargeValues());
     }
 
     @Override
@@ -199,6 +201,30 @@ public class PurchaseRepositoryCustomImpl extends NativeSqlAccessImpl implements
     }
 
     @Override
+    public PreviousPurchaseRate findPreviousRate(long millId, long supplierId, long varietyId,
+                                                  LocalDate beforeDate) {
+        String sql = """
+            SELECT p.purchase_date, p.purchase_number, i.rate, i.rate_unit, i.bag_weight_kg
+            FROM purchases p
+            JOIN purchase_items i ON i.purchase_id = p.id
+            WHERE p.mill_id = ? AND p.supplier_id = ? AND i.variety_id = ?
+              AND p.status = 'COMPLETED' AND p.purchase_date <= ?
+            ORDER BY p.purchase_date DESC, p.id DESC, i.line_number ASC
+            LIMIT 1
+            """;
+        return query(sql, (rs, row) -> new PreviousPurchaseRate(
+                rs.getDate("purchase_date").toLocalDate(),
+                rs.getString("purchase_number"),
+                rs.getBigDecimal("rate"),
+                rs.getString("rate_unit"),
+                rs.getBigDecimal("bag_weight_kg")),
+            millId, supplierId, varietyId, beforeDate)
+            .stream()
+            .findFirst()
+            .orElse(null);
+    }
+
+    @Override
     public CommissionRule findBrokerCommissionRule(long brokerId, long millId) {
         MasterRecordEntity master = entityManager.createQuery("""
             select m from MasterRecordEntity m
@@ -310,16 +336,30 @@ public class PurchaseRepositoryCustomImpl extends NativeSqlAccessImpl implements
     private void persistItems(long purchaseId, List<PurchaseItemRequest> items) {
         int lineNumber = 1;
         for (PurchaseItemRequest item : items) {
-            entityManager.persist(new PurchaseItemEntity(purchaseId, lineNumber++, item.varietyId(),
+            PurchaseItemEntity entity = new PurchaseItemEntity(purchaseId, lineNumber++, item.varietyId(),
                 item.expectedQuantityKg(), item.rate(), normalizeRateUnit(item.rateUnit()),
-                item.bagWeightKg(), item.bagCount()));
+                item.bagWeightKg(), item.bagCount());
+            entity.setRateConfirmed(item.rateConfirmed());
+            entityManager.persist(entity);
         }
     }
 
-    private void persistCharges(long purchaseId, List<ChargeRule> charges) {
+    private void persistCharges(long purchaseId, List<ChargeRule> charges,
+                                List<PurchaseChargeValueRequest> values) {
+        java.util.Map<String, PurchaseChargeValueRequest> valueByCode = values == null
+            ? java.util.Map.of()
+            : values.stream().collect(java.util.stream.Collectors.toMap(
+                value -> value.code().trim().toUpperCase(java.util.Locale.ROOT),
+                java.util.function.Function.identity()));
         for (ChargeRule charge : charges) {
-            entityManager.persist(new com.ricemill.procurement.purchase.entity.PurchaseChargeEntity(
-                purchaseId, charge.id(), charge.rateBasis(), charge.borneBy(), charge.rate()));
+            PurchaseChargeValueRequest value = valueByCode.get(charge.code());
+            BigDecimal chargedRate = value == null ? charge.rate() : value.rate();
+            com.ricemill.procurement.purchase.entity.PurchaseChargeEntity entity =
+                new com.ricemill.procurement.purchase.entity.PurchaseChargeEntity(
+                    purchaseId, charge.id(), charge.rateBasis(), charge.borneBy(), chargedRate);
+            entity.setValueConfirmed(value != null && value.confirmed());
+            entity.setConfirmationReason(value == null ? null : clean(value.confirmationReason()));
+            entityManager.persist(entity);
         }
     }
 

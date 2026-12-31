@@ -14,6 +14,7 @@ import LocalShippingRounded from '@mui/icons-material/LocalShippingRounded';
 import PrecisionManufacturingRounded from '@mui/icons-material/PrecisionManufacturingRounded';
 import PointOfSaleRounded from '@mui/icons-material/PointOfSaleRounded';
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded';
+import SettingsRounded from '@mui/icons-material/SettingsRounded';
 import { useTheme } from '@mui/material/styles';
 import { logout } from '../features/auth/authApi';
 import { useAuthStore, usePermission } from '../features/auth/authStore';
@@ -73,11 +74,23 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <ListItemText primary="Dashboard" primaryTypographyProps={{ fontWeight: 650 }} />
         </ListItemButton>
         {canManageUsers && (
-          <ListItemButton component={NavLink} to="/admin/roles" onClick={() => setMobileOpen(false)}
-            sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
-            <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><SecurityRounded /></ListItemIcon>
-            <ListItemText primary="Users and roles" primaryTypographyProps={{ fontWeight: 650 }} />
-          </ListItemButton>
+          <>
+            <ListItemButton component={NavLink} to="/admin/users" onClick={() => setMobileOpen(false)}
+              sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
+              <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><SecurityRounded /></ListItemIcon>
+              <ListItemText primary="User management" primaryTypographyProps={{ fontWeight: 650 }} />
+            </ListItemButton>
+            <ListItemButton component={NavLink} to="/admin/roles" onClick={() => setMobileOpen(false)}
+              sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
+              <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><SecurityRounded /></ListItemIcon>
+              <ListItemText primary="Role permissions" primaryTypographyProps={{ fontWeight: 650 }} />
+            </ListItemButton>
+            <ListItemButton component={NavLink} to="/admin/mill-settings" onClick={() => setMobileOpen(false)}
+              sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
+              <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><SettingsRounded /></ListItemIcon>
+              <ListItemText primary="Mill settings" primaryTypographyProps={{ fontWeight: 650 }} />
+            </ListItemButton>
+          </>
         )}
         {canViewMasters && (
           <ListItemButton component={NavLink} to="/masters" onClick={() => setMobileOpen(false)}

@@ -5,4 +5,5 @@ import java.util.List;
 
 public record CreatePurchaseRequest(LocalDate purchaseDate, long supplierId, Long brokerId, String vehicleNumber,
                                     String driverName, String driverMobile, String remarks,
-                                    List<PurchaseItemRequest> items, List<String> chargeCodes) {}
+                                    List<PurchaseItemRequest> items, List<String> chargeCodes,
+                                    List<PurchaseChargeValueRequest> chargeValues) {}

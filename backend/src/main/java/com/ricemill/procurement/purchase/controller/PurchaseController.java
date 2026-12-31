@@ -9,6 +9,7 @@ import com.ricemill.procurement.purchase.dto.PaddyStockSummary;
 import com.ricemill.procurement.purchase.dto.PaddyStockTransaction;
 import com.ricemill.procurement.purchase.dto.PurchaseDetail;
 import com.ricemill.procurement.purchase.dto.PurchaseLookups;
+import com.ricemill.procurement.purchase.dto.PreviousPurchaseRate;
 import com.ricemill.procurement.purchase.dto.PurchasePage;
 import com.ricemill.procurement.purchase.dto.QualityInspectionRequest;
 import com.ricemill.procurement.purchase.dto.QualityReportRow;
@@ -51,6 +52,16 @@ public class PurchaseController {
     @PreAuthorize("hasAuthority('PURCHASE_VIEW')")
     public ApiResponse<PurchaseLookups> lookups() {
         return ApiResponse.success(service.lookups());
+    }
+
+    @GetMapping("/purchases/rate-reference")
+    @PreAuthorize("hasAnyAuthority('PURCHASE_VIEW','PURCHASE_CREATE','PURCHASE_EDIT')")
+    public ApiResponse<PreviousPurchaseRate> previousRate(
+        @RequestParam long supplierId,
+        @RequestParam long varietyId,
+        @RequestParam java.time.LocalDate purchaseDate
+    ) {
+        return ApiResponse.success(service.previousRate(supplierId, varietyId, purchaseDate));
     }
 
     @GetMapping("/purchases")

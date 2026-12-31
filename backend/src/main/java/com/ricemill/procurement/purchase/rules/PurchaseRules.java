@@ -96,4 +96,22 @@ public final class PurchaseRules {
         return amount.setScale(4, RoundingMode.HALF_UP);
     }
 
+    public static BigDecimal purchaseChargeAmount(BigDecimal weightKg, BigDecimal baseAmount,
+                                                   BigDecimal rate, String rateBasis) {
+        if (weightKg == null || baseAmount == null || rate == null
+            || weightKg.signum() < 0 || baseAmount.signum() < 0 || rate.signum() < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "Purchase charge weight, base amount, and rate must be non-negative.");
+        }
+        BigDecimal amount = switch (rateBasis) {
+            case "FIXED" -> rate;
+            case "PER_KG" -> weightKg.multiply(rate);
+            case "PER_QUINTAL" -> weightKg.movePointLeft(2).multiply(rate);
+            case "PERCENTAGE" -> baseAmount.multiply(rate).movePointLeft(2);
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "A selected purchase charge has an unsupported rate basis.");
+        };
+        return amount.setScale(4, RoundingMode.HALF_UP);
+    }
+
 }

@@ -2,6 +2,7 @@ import { useParams } from 'react-router-dom';
 import { Alert, Box, Button, CircularProgress, Stack, Table, TableBody, TableCell, TableHead, TableRow, Typography } from '@mui/material';
 import { useQuery } from '@tanstack/react-query';
 import { loadSalesInvoice } from './salesApi';
+import { fetchMillPrintDetails } from '../admin/millSettingsApi';
 
 const money = (value: number) => new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', minimumFractionDigits: 2,
@@ -15,6 +16,10 @@ export default function SalesInvoicePrintPage() {
     queryFn: () => loadSalesInvoice(invoiceId),
     enabled: Number.isInteger(invoiceId) && invoiceId > 0,
   });
+  const mill = useQuery({
+    queryKey: ['mill', 'print-details'],
+    queryFn: fetchMillPrintDetails,
+  });
   if (!Number.isInteger(invoiceId) || invoiceId <= 0) return <Alert severity="error">Invalid invoice.</Alert>;
   if (invoice.isLoading) return <Box sx={{ display: 'grid', placeItems: 'center', minHeight: 180 }}><CircularProgress /></Box>;
   if (invoice.isError || !invoice.data) return <Alert severity="error">Invoice could not be loaded.</Alert>;
@@ -27,7 +32,16 @@ export default function SalesInvoicePrintPage() {
       </Stack>
       <Typography variant="h4" fontWeight={750} mb={1}>TAX INVOICE</Typography>
       <Stack direction={{ xs: 'column', sm: 'row' }} justifyContent="space-between" mb={3}>
-        <Box><Typography variant="h6">Rice Mill ERP</Typography><Typography>GST State code: {data.millStateCode}</Typography></Box>
+        <Box>
+          {mill.data?.logoDataUrl && <Box component="img" src={mill.data.logoDataUrl} alt="Mill logo"
+            sx={{ maxWidth: 180, maxHeight: 80, objectFit: 'contain', display: 'block', mb: 1 }} />}
+          <Typography variant="h6">{mill.data?.name ?? 'Rice Mill ERP'}</Typography>
+          {mill.data?.address && <Typography>{mill.data.address}</Typography>}
+          {mill.data?.gstin && <Typography>GSTIN: {mill.data.gstin}</Typography>}
+          {mill.data?.phone && <Typography>Phone: {mill.data.phone}</Typography>}
+          {mill.data?.bankName && <Typography>Bank: {mill.data.bankName} · A/c {mill.data.bankAccountNumber ?? '—'} · IFSC {mill.data.bankIfsc ?? '—'}</Typography>}
+          <Typography>GST State code: {data.millStateCode}</Typography>
+        </Box>
         <Box><Typography>Invoice: {data.invoiceNumber}</Typography><Typography>Date: {data.invoiceDate}</Typography>
           <Typography>Dispatch: {data.dispatchNumber}</Typography><Typography>Vehicle: {data.vehicleNumber}</Typography></Box>
       </Stack>

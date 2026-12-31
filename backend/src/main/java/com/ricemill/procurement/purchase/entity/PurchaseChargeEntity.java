@@ -26,6 +26,10 @@ public class PurchaseChargeEntity {
     private BigDecimal rate;
     @Column(nullable = false)
     private BigDecimal amount = BigDecimal.ZERO;
+    @Column(name = "value_confirmed", nullable = false)
+    private boolean valueConfirmed;
+    @Column(name = "confirmation_reason")
+    private String confirmationReason;
 
     protected PurchaseChargeEntity() {}
 
@@ -35,6 +39,7 @@ public class PurchaseChargeEntity {
         this.rateBasis = rateBasis;
         this.borneBy = borneBy;
         this.rate = rate;
+        this.valueConfirmed = false;
     }
 
     public Long getId() { return id; }
@@ -43,4 +48,8 @@ public class PurchaseChargeEntity {
     public BigDecimal getRate() { return rate; }
     public BigDecimal getAmount() { return amount; }
     public void setAmount(BigDecimal amount) { this.amount = amount; }
+    public boolean isValueConfirmed() { return valueConfirmed; }
+    public void setValueConfirmed(boolean valueConfirmed) { this.valueConfirmed = valueConfirmed; }
+    public String getConfirmationReason() { return confirmationReason; }
+    public void setConfirmationReason(String confirmationReason) { this.confirmationReason = confirmationReason; }
 }

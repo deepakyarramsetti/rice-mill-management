@@ -73,4 +73,14 @@ class PurchaseRulesTest {
         assertThat(PurchaseRules.brokerCommission(new BigDecimal("25000"), new BigDecimal("1.5"), "PERCENTAGE"))
             .isEqualByComparingTo("375.0000");
     }
+
+    @Test
+    void calculatesPurchaseChargeAmountsWithoutInventingValues() {
+        assertThat(PurchaseRules.purchaseChargeAmount(new BigDecimal("12000"), new BigDecimal("300000"),
+            new BigDecimal("2"), "PER_QUINTAL")).isEqualByComparingTo("240.0000");
+        assertThat(PurchaseRules.purchaseChargeAmount(new BigDecimal("12000"), new BigDecimal("300000"),
+            new BigDecimal("50"), "FIXED")).isEqualByComparingTo("50.0000");
+        assertThat(PurchaseRules.purchaseChargeAmount(new BigDecimal("12000"), new BigDecimal("300000"),
+            new BigDecimal("1.5"), "PERCENTAGE")).isEqualByComparingTo("4500.0000");
+    }
 }

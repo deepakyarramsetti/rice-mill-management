@@ -1,4 +1,6 @@
 import type { PurchaseDetail, Weighment } from './purchaseApi';
+import { useQuery } from '@tanstack/react-query';
+import { fetchMillPrintDetails } from '../admin/millSettingsApi';
 
 type PrintMode = 'receipt' | 'weighment';
 
@@ -6,10 +8,16 @@ export default function PurchasePrintView({ purchase, mode, weighment }: {
   purchase: PurchaseDetail; mode: PrintMode; weighment?: Weighment;
 }) {
   const isWeighmentSlip = mode === 'weighment' && weighment !== undefined;
+  const mill = useQuery({ queryKey: ['mill', 'print-details'], queryFn: fetchMillPrintDetails });
+  const millSettings = mill.data;
   return (
     <article className="purchase-print-view purchase-print-preview" data-purchase-print>
       <header className="purchase-print-header">
-        <strong>RICE MILL ERP</strong>
+        {millSettings?.logoDataUrl && <img src={millSettings.logoDataUrl} alt="" style={{ maxHeight: 48, maxWidth: 120 }} />}
+        <strong>{millSettings?.name ?? 'RICE MILL ERP'}</strong>
+        {millSettings?.address && <span>{millSettings.address}</span>}
+        {millSettings?.gstin && <span>GSTIN: {millSettings.gstin}</span>}
+        {millSettings?.phone && <span>Phone: {millSettings.phone}</span>}
         <span>{isWeighmentSlip ? 'WEIGHMENT SLIP' : 'PADDY PURCHASE RECEIPT'}</span>
       </header>
       <PrintRow label="Purchase" value={purchase.purchaseNumber} />
