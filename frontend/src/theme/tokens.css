@@ -1,0 +1,140 @@
+:root {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  color: #1e2622;
+  background: #f7f6f2;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --color-primary: #1f5c3a;
+  --color-accent: #c9a24b;
+  --color-background: #f7f6f2;
+  --color-surface: #ffffff;
+  --color-text: #1e2622;
+  --color-muted: #68756e;
+  --color-success: #2e7d52;
+  --color-warning: #9a6500;
+  --color-danger: #b3261e;
+  --color-info: #256d85;
+  --radius-card: 12px;
+  --shadow-card: 0 8px 26px rgb(25 48 35 / 6%);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  min-width: 320px;
+  margin: 0;
+}
+
+.purchase-print-preview {
+  display: block;
+  width: 80mm;
+  max-width: 100%;
+  min-height: 100mm;
+  margin: 0 auto;
+  padding: 5mm;
+  border: 1px solid #d5d9d6;
+  background: #fff;
+  color: #000;
+  font: 10px/1.35 Arial, sans-serif;
+}
+
+.purchase-print-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 8px;
+  text-align: center;
+}
+
+.purchase-print-header strong {
+  font-size: 15px;
+}
+
+.purchase-print-header span {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.purchase-print-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 2px 0;
+  overflow-wrap: anywhere;
+}
+
+.purchase-print-row > :first-child {
+  flex: 0 0 36%;
+  font-weight: 600;
+}
+
+.purchase-print-row > :last-child {
+  text-align: right;
+}
+
+.purchase-print-strong {
+  border-top: 1px dashed #000;
+  margin-top: 3px;
+  padding-top: 5px;
+  font-weight: 700;
+}
+
+.purchase-print-section {
+  border-bottom: 1px dotted #555;
+  padding: 3px 0;
+  break-inside: avoid;
+}
+
+.purchase-print-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+  border-top: 1px dashed #000;
+  padding-top: 5px;
+  text-align: center;
+}
+
+@media print {
+  @page {
+    size: 80mm auto;
+    margin: 3mm;
+  }
+
+  body.printing-purchase-slip,
+  body.printing-purchase-slip * {
+    color: #000 !important;
+    background: #fff !important;
+    box-shadow: none !important;
+  }
+
+  body.printing-purchase-slip #root {
+    visibility: hidden !important;
+  }
+
+  body.printing-purchase-slip .MuiModal-root {
+    visibility: hidden !important;
+  }
+
+  body.printing-purchase-slip .MuiBackdrop-root {
+    display: none !important;
+  }
+
+  body.printing-purchase-slip .purchase-print-view {
+    display: block !important;
+    position: fixed;
+    inset: 0 auto auto 0;
+    width: 74mm;
+    padding: 0;
+    color: #000;
+    font: 10px/1.35 Arial, sans-serif;
+    visibility: visible !important;
+  }
+
+  body.printing-purchase-slip .purchase-print-view * {
+    visibility: visible !important;
+  }
+}

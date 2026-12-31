@@ -1,0 +1,9 @@
+.env
+.idea/
+.vscode/
+**/target/
+**/node_modules/
+**/dist/
+coverage/
+*.log
+/backups/
