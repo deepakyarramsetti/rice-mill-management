@@ -4,22 +4,24 @@ Phase 1 foundation, Phase 2 master data, Phase 3 purchase/weighbridge, Phase 4 p
 
 ## Prerequisites
 
-- Docker with Docker Compose
+- MySQL 8 installed locally for development and tests
 - Java 21
-- Maven 3.9+ (or use the Maven wrapper when added)
+- Maven 3.9+
 - Node.js 20+ and npm
 
 ## Local services
 
-Copy `.env.example` to `.env` and set strong local-only credentials. Docker Compose reads this file automatically. Start MySQL with `docker compose up -d mysql`.
+Install and start MySQL 8 locally. Create separate `ricemill_db` and `ricemill_test` databases and grant local-only accounts access to their respective databases. Copy `.env.example` to `.env` and set local credentials; Spring Boot does not load `.env` automatically.
 
-For a local backend run, export the corresponding values in your shell (Maven does not read `.env` files by itself). Set `SPRING_PROFILES_ACTIVE=dev`, required `DB_USERNAME` and `DB_PASSWORD` values, `CORS_ALLOWED_ORIGINS`, `DEV_ADMIN_USERNAME`, and a unique `DEV_ADMIN_PASSWORD` with at least 12 characters. The backend provides no default database username or password. If `JWT_SECRET` is omitted in the `dev` profile, the backend generates a random in-memory signing key on startup; tokens signed before a restart will no longer be valid. Other profiles require an explicit `JWT_SECRET` of at least 32 random bytes. There is no default development admin account. Then run `cd backend; mvn spring-boot:run`.
+For a local backend run, export the corresponding values in your shell. Set `SPRING_PROFILES_ACTIVE=dev`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `CORS_ALLOWED_ORIGINS`, `DEV_ADMIN_USERNAME`, and a unique `DEV_ADMIN_PASSWORD` with at least 12 characters. The backend provides no default database username or password. If `JWT_SECRET` is omitted in the `dev` profile, the backend generates a random in-memory signing key on startup; tokens signed before a restart will no longer be valid. Other profiles require an explicit `JWT_SECRET` of at least 32 random bytes. There is no default development admin account. Then run `cd backend; mvn spring-boot:run`.
 
 Generate a local signing secret in PowerShell with `$env:JWT_SECRET = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))`. Keep it out of source control and use a distinct secret per environment.
 
 Frontend: `cd frontend; npm install; npm run dev`
 
-Run backend tests with `cd backend; mvn test`; run frontend checks with `cd frontend; npm test` and `npm run build`.
+Backend tests require `STOCK_TEST_MYSQL_URL`, `STOCK_TEST_MYSQL_USERNAME`, and `STOCK_TEST_MYSQL_PASSWORD`, pointed at the dedicated local `ricemill_test` database. The integration-test guard accepts only `localhost` or `127.0.0.1` and rejects host-routing options and database names not ending in `_test`. Flyway applies migrations; tests use their own test mill and do not clean or drop databases. Run them with `cd backend; mvn clean test`. Run frontend checks with `cd frontend; npm test` and `npm run build`.
+
+Production uses Amazon RDS for MySQL. Set the production `DB_URL`, username, and password through the deployment environment or a secret manager, enable TLS, and never configure `STOCK_TEST_MYSQL_*` against production. The integration tests refuse any non-local database host.
 
 Run browser-level checks against already-running local services with `cd frontend; npx playwright install chromium; npm run test:e2e`. Without credentials, this runs read-only health, sign-in redirect, and login-validation checks. Set `E2E_USERNAME` and `E2E_PASSWORD` locally to enable the authenticated checks and the cross-phase workflow in `frontend/e2e/phases.e2e.ts`; that workflow creates persistent records with a unique `E2E-` prefix in the connected database and does not clean them up. Run it only against a local development database where those writes are authorized. It skips optional CMR actions if CMR is disabled. `E2E_BASE_URL` and `E2E_API_BASE_URL` can override the default local frontend and API URLs. Phase 9 finalization has no transactional UI form; the suite checks that the API documentation endpoint is available.
 
@@ -100,20 +102,22 @@ Inventory API: `GET /api/inventory/lookups`, `GET /api/inventory/balances`, `GET
 
 Runtime verification on 2026-11-04: Flyway V6 applied successfully to an isolated MySQL 8.0.46 database. Transfer and physical-count adjustment workflows passed for paddy, products, and packaging; the date-filtered inventory ledger returned all 16 expected transactions for the test business date, and reconciliation reported zero differences. Production successfully issued 100 kg from paddy lot stock transferred to warehouse 2; cancellation restored that stock with both issue and reversal ledger entries recorded at warehouse 2. Validation rejected an insufficient-stock transfer (HTTP 409), excessive decimal precision (HTTP 400), a no-variance adjustment (HTTP 409), a reversed date range (HTTP 400), and a transfer dated in a locked period (HTTP 423). Reconciliation remained clean after rejection and production cancellation. Backend tests passed (19 tests); frontend tests passed (1 test), and the production build passed. The build reports the existing Vite large-chunk advisory.
 
-## Phase 6: Sales and dispatch (runtime verified)
+## Phase 6: Sales and dispatch
 
 - [x] Add customer/product/warehouse lookup, available-stock-checked multi-line sales orders, credit-limit checks, and audited cancellation of undispatched orders.
-- [x] Add dispatch posting with manual gross/tare weighment, e-way bill capture, stock locking and deduction, and a linked GST invoice.
+- [x] Add dispatch posting with manual gross/tare weighment, e-way bill capture, stock locking and deduction, and a linked draft invoice.
 - [x] Calculate CGST/SGST versus IGST from mill/customer GST states, use effective-dated product tax rules and HSN snapshots, and persist invoice round-off and tax amounts.
+- [x] Edit draft rates, discounts, and remarks with audit; finalize with the current business date and allocate the invoice number once.
+- [x] Cancel draft dispatches with a reason, restoring stock and order quantities; finalized invoices remain return/credit-note only.
 - [x] Add invoice detail/print view and sales returns that restore stock and retain proportional taxable/tax credit amounts.
 - [x] Add Phase 6 permission checks, frontend route/navigation, and tax-split unit tests.
 - [x] Apply V1-V7 SQL files in order to a clean isolated MySQL 8.0.46 database and verify the resulting schema and permission seed.
 - [x] Run backend tests (21 tests), frontend tests (1 test), and TypeScript/production build.
 - [x] Run the Spring API and verify the complete sales-order → dispatch → invoice → return workflow against an isolated database.
 
-Sales screens and APIs are available at `/sales` and `/api/sales`. Sales orders check stock but do not reserve or deduct it; dispatch rechecks stock under lock and is the only normal operation that reduces it. Each successful dispatch creates an invoice in the same transaction. Configure the mill's GST state in the Sales screen as Admin; customer state or a valid GSTIN determines intra-state CGST/SGST versus inter-state IGST. Per-product `TAX_RULE` records are applied by effective date; with no matching rule, the tax rate is 0%. Returns restock the original warehouse and save proportional credit-note tax amounts. Receipt allocation and outstanding balances are left for Phase 7.
+Sales screens and APIs are available at `/sales` and `/api/sales`. Sales orders check stock but do not reserve or deduct it; dispatch rechecks stock under lock and is the only normal operation that reduces it. Each successful dispatch creates a draft invoice in the same transaction, without a final invoice number or date. Drafts count toward credit limits but are excluded from GST reports and outstanding balances. Permitted users can edit draft rates, discounts, and remarks; finalization recalculates tax using the finalization date and allocates the invoice number once. A draft dispatch can be cancelled with a reason, restoring stock and order quantities; posted invoices are corrected only through returns or credit/debit notes. Configure the mill's GST state in the Sales screen as Admin; customer state or a valid GSTIN determines intra-state CGST/SGST versus inter-state IGST. Per-product `TAX_RULE` records are applied by effective date; with no matching rule, the tax rate is 0%. Returns restock the original warehouse and save proportional credit-note tax amounts. Receipt allocation and outstanding balances are left for Phase 7.
 
-Verification note (2026-11-05): The V1-V7 SQL scripts applied cleanly in order to an isolated database. Backend tests passed (21 tests); frontend tests passed (1 test), and the TypeScript check and production build passed. Maven was run from its cached distribution because it is not on `PATH`, and the executable JAR packaged successfully. An initial Java Debug launch failed and no API workflow ran during that attempt. On the subsequent Phase 7 verification run, a fresh Flyway-managed database applied V1-V8 and the Spring API became healthy. The sales-order → dispatch → invoice workflow passed; returning 10 kg on the next unlocked business date created return `RET/2026-27/0001` with a ₹50 credit, and stock restoration was verified in the isolated database (20 kg balance). The API rejected a write dated in the locked period with HTTP 423. Phase 6 runtime verification is complete.
+Verification note (2026-11-05): The V1-V7 SQL scripts applied cleanly in order to an isolated database. Backend tests passed (21 tests); frontend tests passed (1 test), and the TypeScript check and production build passed. Maven was run from its cached distribution because it is not on `PATH`, and the executable JAR packaged successfully. An initial Java Debug launch failed and no API workflow ran during that attempt. On the subsequent Phase 7 verification run, a fresh Flyway-managed database applied V1-V8 and the Spring API became healthy. The original sales-order → dispatch → invoice workflow passed; returning 10 kg on the next unlocked business date created return `RET/2026-27/0001` with a ₹50 credit, and stock restoration was verified in the isolated database (20 kg balance). The API rejected a write dated in the locked period with HTTP 423. The later draft/finalize/cancel workflow requires separate runtime verification.
 
 ## Phase 7: Payments and finance (runtime verified)
 
@@ -128,7 +132,7 @@ Verification note (2026-11-05): The V1-V7 SQL scripts applied cleanly in order t
 
 Finance endpoints are under `/api/finance`. Payments and receipts can be posted against outstanding purchases, broker commissions, and invoices, or retained as advances and allocated later. Reports are restricted to `REPORT_VIEW_FINANCIAL`; write actions use their specific payment, receipt, or expense permission. Operational expenses linked to a batch are included in batch costing.
 
-Verification note (2026-11-05): V1-V8 SQL scripts applied in order to isolated local MySQL 8.0.46 databases; all 48 expected tables, the V8 operational-expense link, and payment permission grants were verified. Applying V8 exposed a duplicate `EXPENSE_MANAGE` grant for Admin and Accountant; the migration now skips role-permission pairs already present. Flyway-managed startup applied all eight migrations successfully and `/actuator/health` returned `UP`. API checks covered supplier and broker payments, customer receipts, expenses, advance and partial allocations, over-allocation rejection (HTTP 409), outstanding balances, ageing, cash book, batch-linked expense preservation, and period-lock rejection (HTTP 423). The sales-return workflow also passed against this isolated database; the 10 kg return produced a ₹50 credit and restored stock. Backend tests (24), frontend tests (1), and the frontend production build passed. Docker and lint checks were intentionally excluded from this verification.
+Verification note (2026-11-05): V1-V8 SQL scripts applied in order to isolated local MySQL 8.0.46 databases; all 48 expected tables, the V8 operational-expense link, and payment permission grants were verified. Applying V8 exposed a duplicate `EXPENSE_MANAGE` grant for Admin and Accountant; the migration now skips role-permission pairs already present. Flyway-managed startup applied all eight migrations successfully and `/actuator/health` returned `UP`. API checks covered supplier and broker payments, customer receipts, expenses, advance and partial allocations, over-allocation rejection (HTTP 409), outstanding balances, ageing, cash book, batch-linked expense preservation, and period-lock rejection (HTTP 423). The sales-return workflow also passed against this isolated database; the 10 kg return produced a ₹50 credit and restored stock. Backend tests (24), frontend tests (1), and the frontend production build passed. Lint checks were intentionally excluded from this verification.
 
 ## Phase 8: Financial reporting and exports
 
@@ -141,6 +145,17 @@ Verification note (2026-11-05): V1-V8 SQL scripts applied in order to isolated l
 The finance report and export tools are available to users with `REPORT_VIEW_FINANCIAL` on `/finance`. Transaction filters are applied by the backend. Each transaction report is capped at 1,000 rows; the UI warns when a report reaches the cap so the date range can be narrowed before export. Outstanding balances are current snapshots, while ageing uses the selected report end date.
 
 Verification note (2026-11-05): Backend clean compile and all 27 backend tests passed, including date-filter query tests for payments/receipts and reversed-range validation. Frontend tests passed (4 tests, including CSV escaping/formula-injection cases), and the TypeScript check and production build passed. The build retains the existing Vite chunk-size advisory. Phase 8 does not add a database migration; its live API/CSV-download workflow has not yet been exercised against a running server. Docker and lint were not run.
+
+### Operational registers
+
+- [x] Add permission-protected purchase, sales, inward, outward, and stock registers with server-side pagination and totals across the full filtered result.
+- [x] Filter by India business date and applicable party, product/variety, and warehouse; omit draft/cancelled invoices from sales value totals while retaining draft invoice status in outward rows.
+- [x] Export all filtered rows to formula-safe Excel and print/save all filtered rows as paginated PDF with repeated table headers.
+- [x] Verify stock opening + inward - outward = closing and execute each register query against local MySQL.
+
+The registers are available at `/registers`. Backend endpoints are `GET /api/registers/{purchases|sales|inward|outward|stock}` with matching `/{type}/export.xlsx` and `/{type}/options` endpoints. Register permissions reuse `PURCHASE_VIEW`, `SALES_VIEW`, `STOCK_VIEW`, and `DISPATCH_VIEW`; the browser print view provides PDF output.
+
+Verification note (2027-01-01): `mvn clean test` passed (102 tests, 0 failures, 0 errors, 0 skipped) against local MySQL. The register repository integration test executed all five register queries and lookups. Frontend tests passed (13 tests); `npm run build` passed with the existing Vite chunk-size advisory.
 
 ## Phase 8 supplemental: GST reporting and return preparation
 
@@ -179,7 +194,7 @@ Verification note (2026-11-06): backend compilation and tests passed after imple
 - [x] Add an environment-driven MySQL backup script with compressed output, SHA-256 reporting, and configurable retention.
 - [x] Document nightly backup scheduling and restore steps.
 - [ ] Apply Flyway V9 and exercise the full CMR workflow against MySQL; authenticated HTTP workflow testing remains pending because no local MySQL instance was running during this work.
-- [ ] Complete production image/reverse-proxy deployment setup and Playwright end-to-end testing. Docker/lint changes were intentionally left untouched.
+- [ ] Complete Amazon RDS production deployment guidance and Playwright end-to-end testing. Lint configuration remains outside this phase.
 
 ### Nightly MySQL backup and restore
 

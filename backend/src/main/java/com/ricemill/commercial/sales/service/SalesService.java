@@ -10,6 +10,7 @@ import com.ricemill.commercial.sales.dto.DispatchResult;
 import com.ricemill.commercial.sales.dto.DispatchSummary;
 import com.ricemill.commercial.sales.dto.InvoiceDetail;
 import com.ricemill.commercial.sales.dto.InvoiceDetailLine;
+import com.ricemill.commercial.sales.dto.InvoicePrintDetails;
 import com.ricemill.commercial.sales.dto.InvoiceSummary;
 import com.ricemill.commercial.sales.dto.Lookups;
 import com.ricemill.commercial.sales.dto.MasterOption;
@@ -21,6 +22,8 @@ import com.ricemill.commercial.sales.dto.OrderSummary;
 import com.ricemill.commercial.sales.dto.ProductOption;
 import com.ricemill.commercial.sales.dto.ReturnLineRequest;
 import com.ricemill.commercial.sales.dto.ReturnResult;
+import com.ricemill.commercial.sales.dto.UpdateInvoiceDraftRequest;
+import com.ricemill.commercial.sales.dto.InvoiceDraftLineRequest;
 import com.ricemill.commercial.sales.entity.CalculatedLine;
 import com.ricemill.commercial.sales.entity.Customer;
 import com.ricemill.commercial.sales.entity.InvoiceHeader;
@@ -42,6 +45,8 @@ import com.ricemill.operations.inventory.service.StockBalanceLockService;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.Base64;
+import java.util.Base64;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -255,10 +260,11 @@ public class SalesService {
                 : orderLine.discount().multiply(line.quantityKg()).divide(orderLine.ordered(), 4, RoundingMode.HALF_UP);
             BigDecimal gross = orderLine.rate().multiply(line.quantityKg()).setScale(4, RoundingMode.HALF_UP);
             BigDecimal taxable = gross.subtract(discount);
-            BigDecimal effectiveTaxRate = taxRate(orderLine.productCode(), request.dispatchDate());
+            BigDecimal effectiveTaxRate = taxRate(orderLine.productCode(), businessDate());
             BigDecimal tax = taxable.multiply(effectiveTaxRate).divide(new BigDecimal("100"), 4, RoundingMode.HALF_UP);
             BigDecimal[] taxParts = splitTax(tax, effectiveTaxRate, millStateCode.equals(customerStateCode));
-            repository.update("Q015", dispatchId, line.salesOrderLineId(), line.quantityKg(), stock.getAverageCostPerKg());
+            repository.update("Q015", dispatchId, line.salesOrderLineId(), line.quantityKg(), discount,
+                stock.getAverageCostPerKg());
             long dispatchLineId = lastId();
             repository.update("Q016", millId, orderLine.warehouseId(), orderLine.productId(), line.quantityKg().negate(),
                 stock.getAverageCostPerKg(), dispatchLineId);
@@ -270,8 +276,9 @@ public class SalesService {
         BigDecimal remaining = repository.queryForObject("Q018", BigDecimal.class, orderId);
         String orderStatus = remaining != null && remaining.signum() == 0 ? "COMPLETED" : "PARTIALLY_DISPATCHED";
         repository.update("Q019", orderStatus, orderId);
-        InvoiceResult invoice = createInvoice(order, customer, dispatchId, posted, request.dispatchDate(),
+        InvoiceResult invoice = createInvoice(order, customer, dispatchId, posted,
             millStateCode, customerStateCode);
+        checkCreditLimit(customer, ZERO);
         audit(userId, "SALES_DISPATCH_POSTED", "sales_dispatch", dispatchId, null, dispatchNumber);
         return new DispatchResult(dispatchId, dispatchNumber, invoice.id(), invoice.invoiceNumber(),
             requestNet, orderStatus, invoice.totalAmount());
@@ -280,7 +287,7 @@ public class SalesService {
     @Transactional(readOnly = true)
     public List<InvoiceSummary> invoices() {
         return repository.query("Q020", (rs, row) -> new InvoiceSummary(rs.getLong("id"), rs.getString("invoice_number"),
-            rs.getDate("invoice_date").toLocalDate(), rs.getString("customer_name"), rs.getBigDecimal("total_amount"),
+            date(rs, "invoice_date"), rs.getString("customer_name"), rs.getBigDecimal("total_amount"),
             rs.getString("status"), rs.getString("dispatch_number")), millId);
     }
 
@@ -302,8 +309,9 @@ public class SalesService {
                 rs.getBigDecimal("subtotal_amount"), rs.getBigDecimal("discount_amount"),
                 rs.getBigDecimal("taxable_amount"), rs.getBigDecimal("cgst_amount"), rs.getBigDecimal("sgst_amount"),
                 rs.getBigDecimal("igst_amount"), rs.getBigDecimal("round_off_amount"), rs.getBigDecimal("total_amount"),
-                rs.getString("dispatch_number"), rs.getString("vehicle_number"), rs.getString("eway_bill_number"),
-                List.of()), id, millId);
+                rs.getLong("dispatch_id"), rs.getString("dispatch_number"), rs.getString("vehicle_number"),
+                rs.getString("eway_bill_number"), rs.getString("status"), rs.getString("remarks"), List.of(),
+                printDetails(rs), IndianAmountInWords.convert(rs.getBigDecimal("total_amount"))), id, millId);
         } catch (EmptyResultDataAccessException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Invoice not found.");
         }
@@ -387,8 +395,7 @@ public class SalesService {
     }
 
     private InvoiceResult createInvoice(OrderHeader order, Customer customer, long dispatchId, List<PostedLine> lines,
-                                        LocalDate date, String millState, String customerState) {
-        String invoiceNumber = documentNumbers.nextNumber(millId, "INV", date);
+                                        String millState, String customerState) {
         BigDecimal subtotal = ZERO;
         BigDecimal discount = ZERO;
         BigDecimal taxable = ZERO;
@@ -406,7 +413,7 @@ public class SalesService {
         BigDecimal raw = taxable.add(cgst).add(sgst).add(igst);
         BigDecimal total = raw.setScale(2, RoundingMode.HALF_UP);
         BigDecimal roundOff = total.subtract(raw).setScale(4, RoundingMode.HALF_UP);
-        repository.update("Q031", millId, invoiceNumber, order.id(), dispatchId, date, customer.id(), clean(customer.gstin()),
+        repository.update("Q031", millId, null, order.id(), dispatchId, null, customer.id(), clean(customer.gstin()),
             customerState, millState, subtotal, discount, taxable, cgst, sgst, igst, roundOff, total);
         long invoiceId = lastId();
         for (PostedLine line : lines) {
@@ -415,7 +422,7 @@ public class SalesService {
                 line.cgstRate(), line.sgstRate(), line.igstRate(), line.cgst(), line.sgst(), line.igst(),
                 line.taxable().add(line.cgst()).add(line.sgst()).add(line.igst()));
         }
-        return new InvoiceResult(invoiceId, invoiceNumber, total);
+        return new InvoiceResult(invoiceId, null, total);
     }
 
     private Customer customer(long id, boolean forInvoice) {
@@ -519,10 +526,201 @@ public class SalesService {
         return values.stream().findFirst().orElse(new ProductBalance(ZERO, ZERO));
     }
 
+    @Transactional
+    public InvoiceDetail updateDraftInvoice(long invoiceId, UpdateInvoiceDraftRequest request) {
+        if (request == null || request.lines() == null || request.lines().isEmpty()
+            || request.lines().size() > 100) throw badRequest("At least one invoice draft line is required.");
+        if (request.remarks() != null && request.remarks().length() > 1000) {
+            throw badRequest("Invoice remarks must be at most 1000 characters.");
+        }
+        InvoiceHeader header = invoice(invoiceId, true);
+        if (!"DRAFT".equals(header.status())) throw conflict("Only a draft invoice can be edited.");
+        Customer customer = customer(header.customerId(), true);
+        List<InvoiceLineRecalc> existing = repository.query("Q052",
+            (rs, row) -> new InvoiceLineRecalc(rs.getLong("id"), rs.getBigDecimal("quantity_kg"),
+                rs.getBigDecimal("rate_per_kg"), rs.getBigDecimal("discount_amount"),
+                rs.getString("product_code")), invoiceId);
+        Map<Long, InvoiceDraftLineRequest> edits = new LinkedHashMap<>();
+        for (InvoiceDraftLineRequest line : request.lines()) {
+            if (line.invoiceLineId() <= 0 || edits.containsKey(line.invoiceLineId())) {
+                throw badRequest("Each invoice line may appear only once.");
+            }
+            requireScale(line.ratePerKg(), "Draft invoice rate");
+            requireScale(line.discountAmount(), "Draft invoice discount");
+            if (line.ratePerKg().signum() < 0 || line.discountAmount().signum() < 0) {
+                throw badRequest("Draft invoice rates and discounts must be non-negative.");
+            }
+            edits.put(line.invoiceLineId(), line);
+        }
+        if (edits.size() != existing.size() || existing.stream().anyMatch(line -> !edits.containsKey(line.id()))) {
+            throw badRequest("The draft must include every invoice line exactly once.");
+        }
+        BigDecimal subtotal = ZERO, discount = ZERO, taxable = ZERO, cgst = ZERO, sgst = ZERO, igst = ZERO;
+        for (InvoiceLineRecalc line : existing) {
+            InvoiceDraftLineRequest edit = edits.get(line.id());
+            BigDecimal gross = line.quantity().multiply(edit.ratePerKg()).setScale(4, RoundingMode.HALF_UP);
+            if (edit.discountAmount().compareTo(gross) > 0) throw badRequest("Line discount cannot exceed gross line amount.");
+            BigDecimal lineDiscount = edit.discountAmount().setScale(4, RoundingMode.HALF_UP);
+            BigDecimal lineTaxable = gross.subtract(lineDiscount).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal taxRate = taxRate(line.productCode(), businessDate());
+            BigDecimal tax = lineTaxable.multiply(taxRate).divide(new BigDecimal("100"), 4, RoundingMode.HALF_UP);
+            BigDecimal[] parts = splitTax(tax, taxRate, header.millStateCode().equals(header.customerStateCode()));
+            subtotal = subtotal.add(gross);
+            discount = discount.add(lineDiscount);
+            taxable = taxable.add(lineTaxable);
+            cgst = cgst.add(parts[3]);
+            sgst = sgst.add(parts[4]);
+            igst = igst.add(parts[5]);
+            repository.update("Q053", edit.ratePerKg().setScale(4, RoundingMode.HALF_UP), lineDiscount,
+                lineTaxable, taxRate, parts[0], parts[1], parts[2], parts[3], parts[4], parts[5],
+                lineTaxable.add(parts[3]).add(parts[4]).add(parts[5]).setScale(4, RoundingMode.HALF_UP),
+                line.id(), invoiceId);
+        }
+        BigDecimal raw = taxable.add(cgst).add(sgst).add(igst);
+        BigDecimal total = raw.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal roundOff = total.subtract(raw).setScale(4, RoundingMode.HALF_UP);
+        repository.update("Q065", subtotal, discount, taxable, cgst, sgst, igst, roundOff, total,
+            request.remarks() == null ? null : request.remarks().trim(), invoiceId, millId);
+        checkCreditLimit(customer, ZERO);
+        repository.update("Q066", millId, currentUserId(), invoiceId,
+            request.remarks() == null ? null : request.remarks().trim(), invoiceId);
+        return invoiceDetail(invoiceId);
+    }
+
+    @Transactional
+    public InvoiceDetail finalizeInvoice(long invoiceId) {
+        InvoiceHeader header = invoice(invoiceId, true);
+        if ("POSTED".equals(header.status())) return invoiceDetail(invoiceId);
+        if (!"DRAFT".equals(header.status())) throw conflict("Only a draft invoice can be finalized.");
+        Customer customer = customer(header.customerId(), true);
+        String finalizeMillStateCode = millStateCode();
+        String finalizeCustomerStateCode = customerStateCode(customer.state(), customer.gstin());
+        LocalDate finalizeDate = businessDate();
+        periodLocks.assertWritable(millId, finalizeDate, null);
+        LocalDate latestDate = repository.query("Q051",
+            (rs, row) -> rs.getDate("latest_date").toLocalDate(), millId).stream().findFirst().orElse(null);
+        if (latestDate != null && latestDate.isAfter(finalizeDate)) {
+            throw conflict("Invoice finalization date cannot be before the latest finalized invoice date.");
+        }
+        BigDecimal subtotal = ZERO, discount = ZERO, taxable = ZERO, cgst = ZERO, sgst = ZERO, igst = ZERO;
+        List<InvoiceLineRecalc> existing = repository.query("Q052",
+            (rs, row) -> new InvoiceLineRecalc(rs.getLong("id"), rs.getBigDecimal("quantity_kg"),
+                rs.getBigDecimal("rate_per_kg"), rs.getBigDecimal("discount_amount"),
+                rs.getString("product_code")), invoiceId);
+        for (InvoiceLineRecalc line : existing) {
+            BigDecimal gross = line.quantity().multiply(line.rate()).setScale(4, RoundingMode.HALF_UP);
+            if (line.discount().compareTo(gross) > 0) throw conflict("Draft line discount exceeds gross line amount.");
+            BigDecimal lineTaxable = gross.subtract(line.discount()).setScale(4, RoundingMode.HALF_UP);
+            BigDecimal taxRate = taxRate(line.productCode(), finalizeDate);
+            BigDecimal tax = lineTaxable.multiply(taxRate).divide(new BigDecimal("100"), 4, RoundingMode.HALF_UP);
+            BigDecimal[] parts = splitTax(tax, taxRate, finalizeMillStateCode.equals(finalizeCustomerStateCode));
+            subtotal = subtotal.add(gross);
+            discount = discount.add(line.discount());
+            taxable = taxable.add(lineTaxable);
+            cgst = cgst.add(parts[3]);
+            sgst = sgst.add(parts[4]);
+            igst = igst.add(parts[5]);
+            repository.update("Q053", line.rate(), line.discount(), lineTaxable, taxRate, parts[0],
+                parts[1], parts[2], parts[3], parts[4], parts[5],
+                lineTaxable.add(parts[3]).add(parts[4]).add(parts[5]).setScale(4, RoundingMode.HALF_UP),
+                line.id(), invoiceId);
+        }
+        BigDecimal raw = taxable.add(cgst).add(sgst).add(igst);
+        BigDecimal total = raw.setScale(2, RoundingMode.HALF_UP);
+        BigDecimal roundOff = total.subtract(raw).setScale(4, RoundingMode.HALF_UP);
+        String invoiceNumber = documentNumbers.nextNumber(millId, "INV", finalizeDate);
+        int updated = repository.update("Q054", invoiceNumber, finalizeDate, clean(customer.gstin()),
+            finalizeCustomerStateCode, finalizeMillStateCode, subtotal, discount, taxable,
+            cgst, sgst, igst, roundOff, total, invoiceId, millId);
+        if (updated != 1) throw conflict("Invoice finalization changed concurrently.");
+        if (repository.update("Q067", invoiceId, millId) != 1) {
+            throw new IllegalStateException("Could not save the finalized invoice print details.");
+        }
+        checkCreditLimit(customer, ZERO);
+        audit(currentUserId(), "SALES_INVOICE_FINALIZED", "sales_invoice", invoiceId,
+            null, "Invoice " + invoiceNumber);
+        return invoiceDetail(invoiceId);
+    }
+
+    @Transactional
+    public InvoiceDetail cancelDispatch(long dispatchId, String reason) {
+        if (reason == null || reason.isBlank()) throw badRequest("A dispatch cancellation reason is required.");
+        if (reason.trim().length() > 500) throw badRequest("Cancellation reason must be at most 500 characters.");
+        List<CancelInvoiceRow> rows = repository.query("Q057",
+            (rs, row) -> new CancelInvoiceRow(rs.getLong("id"), rs.getString("status"),
+                rs.getString("dispatch_status"), rs.getDate("dispatch_date").toLocalDate()),
+            dispatchId, millId);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Dispatch not found.");
+        CancelInvoiceRow row = rows.get(0);
+        if (!"DRAFT".equals(row.invoiceStatus())) throw conflict("Only a draft dispatch invoice can be cancelled.");
+        if (!"POSTED".equals(row.dispatchStatus())) throw conflict("This dispatch has already been cancelled.");
+        periodLocks.assertWritable(millId, row.dispatchDate(), null);
+        Long actorId = currentUserId();
+        List<CancelDispatchLine> lines = repository.query("Q058",
+            (rs, i) -> new CancelDispatchLine(rs.getLong("id"), rs.getLong("sales_order_line_id"),
+                rs.getBigDecimal("quantity_kg"), rs.getBigDecimal("discount_amount"),
+                rs.getBigDecimal("unit_cost_per_kg"),
+                rs.getLong("warehouse_id"), rs.getLong("product_id")), dispatchId);
+        Set<ProductBalanceKey> keys = new HashSet<>();
+        for (CancelDispatchLine line : lines) keys.add(new ProductBalanceKey(millId, line.warehouseId(), line.productId()));
+        Map<ProductBalanceKey, ProductStockBalanceEntity> balances =
+            stockLocks.lockProductBalances(millId, new ArrayList<>(keys), true);
+        for (CancelDispatchLine line : lines) {
+            ProductBalanceKey key = new ProductBalanceKey(millId, line.warehouseId(), line.productId());
+            ProductStockBalanceEntity stock = balances.get(key);
+            if (stock == null) throw conflict("Product stock balance not found for cancellation.");
+            BigDecimal nextQuantity = stock.getQuantityKg().add(line.quantity());
+            BigDecimal nextAverage = nextQuantity.signum() == 0 ? stock.getAverageCostPerKg()
+                : stock.getQuantityKg().multiply(stock.getAverageCostPerKg())
+                    .add(line.quantity().multiply(line.unitCost())).divide(nextQuantity, 4, RoundingMode.HALF_UP);
+            stock.setQuantityKg(nextQuantity);
+            stock.setAverageCostPerKg(nextAverage);
+            productBalances.save(stock);
+            repository.update("Q060", line.quantity(), line.discountAmount(), line.orderLineId());
+            repository.update("Q063", millId, line.warehouseId(), line.productId(),
+                line.quantity(), line.unitCost(), line.dispatchLineId());
+        }
+        if (repository.update("Q061", actorId, reason.trim(), dispatchId, millId) != 1) {
+            throw conflict("This dispatch changed concurrently.");
+        }
+        if (repository.update("Q062", row.invoiceId(), millId) != 1) {
+            throw conflict("The draft invoice changed concurrently.");
+        }
+        repository.update("Q064", dispatchId);
+        audit(actorId, "SALES_DISPATCH_CANCELLED", "sales_dispatch", dispatchId, null, reason.trim());
+        return invoiceDetail(row.invoiceId());
+    }
+
+    private record InvoiceLineRecalc(long id, BigDecimal quantity, BigDecimal rate, BigDecimal discount,
+                                     String productCode) {}
+    private record CancelInvoiceRow(long invoiceId, String invoiceStatus, String dispatchStatus, LocalDate dispatchDate) {}
+    private record CancelDispatchLine(long dispatchLineId, long orderLineId, BigDecimal quantity,
+                                      BigDecimal discountAmount, BigDecimal unitCost,
+                                      long warehouseId, long productId) {}
+
+    private static InvoicePrintDetails printDetails(CommercialRow row) {
+        String contentType = row.getString("seller_logo_content_type");
+        byte[] logo = row.getBytes("seller_logo_data");
+        String logoDataUrl = logo == null || logo.length == 0 || contentType == null
+            ? null : "data:" + contentType + ";base64," + Base64.getEncoder().encodeToString(logo);
+        return new InvoicePrintDetails(
+            new InvoicePrintDetails.Seller(row.getString("seller_name"), row.getString("seller_address"),
+                row.getString("seller_gstin"), row.getString("seller_state_code"), row.getString("seller_phone"),
+                row.getString("seller_bank_name"), row.getString("seller_bank_account_number"),
+                row.getString("seller_bank_ifsc"), logoDataUrl),
+            new InvoicePrintDetails.Buyer(row.getString("customer_name"), row.getString("buyer_address"),
+                row.getString("customer_gstin"), row.getString("buyer_state_name"),
+                row.getString("buyer_state_code")),
+            row.getBoolean("print_snapshot_available"));
+    }
+
     private InvoiceHeader invoice(long id, boolean lock) {
         try {
             return repository.queryForObject((lock ? "Q046" : "Q045"), (rs, row) -> new InvoiceHeader(rs.getLong("id"),
-                rs.getString("invoice_number"), rs.getString("status")), id, millId);
+                rs.getString("invoice_number"), rs.getString("status"), rs.getLong("dispatch_id"),
+                rs.getDate("dispatch_date").toLocalDate(), rs.getLong("customer_id"),
+                rs.getString("customer_gstin"), rs.getString("customer_state_code"),
+                rs.getString("mill_state_code"), rs.getString("remarks")), id, millId);
         } catch (EmptyResultDataAccessException exception) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Invoice not found.");
         }
@@ -540,7 +738,7 @@ public class SalesService {
         }
     }
 
-    static BigDecimal[] splitTax(BigDecimal tax, BigDecimal rate, boolean intraState) {
+    public static BigDecimal[] splitTax(BigDecimal tax, BigDecimal rate, boolean intraState) {
         if (intraState) {
             BigDecimal halfRate = rate.divide(new BigDecimal("2"), 4, RoundingMode.HALF_UP);
             BigDecimal halfAmount = tax.divide(new BigDecimal("2"), 4, RoundingMode.HALF_UP);
@@ -594,7 +792,12 @@ public class SalesService {
     }
 
     private static LocalDate date(CommercialRow rs, String column) {
-        return rs.getDate(column).toLocalDate();
+        java.sql.Date value = rs.getDate(column);
+        return value == null ? null : value.toLocalDate();
+    }
+
+    private static LocalDate businessDate() {
+        return LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
     }
 
     private static Long nullableLong(CommercialRow rs, String column) {

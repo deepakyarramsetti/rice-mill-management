@@ -67,8 +67,8 @@ export interface SalesOrderSummary {
 
 export interface SalesInvoiceSummary {
   id: number;
-  invoiceNumber: string;
-  invoiceDate: string;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
   customerName: string;
   totalAmount: number;
   status: string;
@@ -85,7 +85,7 @@ export interface SalesDispatchSummary {
   driverName: string | null;
   netWeightKg: number;
   ewayBillNumber: string | null;
-  invoiceNumber: string;
+  invoiceNumber: string | null;
   invoiceTotal: number;
 }
 
@@ -111,11 +111,31 @@ export interface SalesInvoiceLine {
   returnableQuantityKg: number;
 }
 
+export interface InvoicePrintSeller {
+  name: string | null;
+  address: string | null;
+  gstin: string | null;
+  stateCode: string | null;
+  phone: string | null;
+  bankName: string | null;
+  bankAccountNumber: string | null;
+  bankIfsc: string | null;
+  logoDataUrl: string | null;
+}
+
+export interface InvoicePrintBuyer {
+  name: string | null;
+  address: string | null;
+  gstin: string | null;
+  stateName: string | null;
+  stateCode: string | null;
+}
+
 export interface SalesInvoice {
   id: number;
-  invoiceNumber: string;
-  invoiceDate: string;
-  customerName: string;
+  invoiceNumber: string | null;
+  invoiceDate: string | null;
+  customerName: string | null;
   customerGstin: string | null;
   customerStateCode: string;
   millStateCode: string;
@@ -127,9 +147,18 @@ export interface SalesInvoice {
   igstAmount: number;
   roundOffAmount: number;
   totalAmount: number;
+  dispatchId: number;
   dispatchNumber: string;
   vehicleNumber: string;
   ewayBillNumber: string | null;
+  status: 'DRAFT' | 'POSTED' | 'CANCELLED';
+  remarks: string | null;
+  printDetails: {
+    seller: InvoicePrintSeller;
+    buyer: InvoicePrintBuyer;
+    snapshotAvailable: boolean;
+  };
+  amountInWords: string;
   lines: SalesInvoiceLine[];
 }
 
@@ -185,8 +214,8 @@ export function postSalesDispatch(id: number, input: {
   ewayBillNumber: string;
   remarks: string;
   lines: { salesOrderLineId: number; quantityKg: number }[];
-}): Promise<{ id: number; dispatchNumber: string; invoiceId: number; invoiceNumber: string; netWeightKg: number; orderStatus: string; invoiceTotal: number }> {
-  return unwrap(http.post<ApiResponse<{ id: number; dispatchNumber: string; invoiceId: number; invoiceNumber: string; netWeightKg: number; orderStatus: string; invoiceTotal: number }>>(
+}): Promise<{ id: number; dispatchNumber: string; invoiceId: number; invoiceNumber: string | null; netWeightKg: number; orderStatus: string; invoiceTotal: number }> {
+  return unwrap(http.post<ApiResponse<{ id: number; dispatchNumber: string; invoiceId: number; invoiceNumber: string | null; netWeightKg: number; orderStatus: string; invoiceTotal: number }>>(
     `/sales/orders/${id}/dispatches`, input,
   ));
 }
@@ -211,4 +240,19 @@ export function postSalesReturn(id: number, input: {
   return unwrap(http.post<ApiResponse<{ id: number; returnNumber: string; invoiceNumber: string; returnedQuantityKg: number; creditAmount: number }>>(
     `/sales/invoices/${id}/returns`, input,
   ));
+}
+
+export function updateSalesInvoiceDraft(id: number, input: {
+  remarks: string;
+  lines: { invoiceLineId: number; ratePerKg: number; discountAmount: number }[];
+}): Promise<SalesInvoice> {
+  return unwrap(http.put<ApiResponse<SalesInvoice>>(`/sales/invoices/${id}/draft`, input));
+}
+
+export function finalizeSalesInvoice(id: number): Promise<SalesInvoice> {
+  return unwrap(http.post<ApiResponse<SalesInvoice>>(`/sales/invoices/${id}/finalize`));
+}
+
+export function cancelSalesDispatch(id: number, reason: string): Promise<SalesInvoice> {
+  return unwrap(http.post<ApiResponse<SalesInvoice>>(`/sales/dispatches/${id}/cancel`, { reason }));
 }

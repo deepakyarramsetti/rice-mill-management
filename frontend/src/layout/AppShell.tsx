@@ -15,6 +15,7 @@ import PrecisionManufacturingRounded from '@mui/icons-material/PrecisionManufact
 import PointOfSaleRounded from '@mui/icons-material/PointOfSaleRounded';
 import AccountBalanceWalletRounded from '@mui/icons-material/AccountBalanceWalletRounded';
 import SettingsRounded from '@mui/icons-material/SettingsRounded';
+import AssessmentRounded from '@mui/icons-material/AssessmentRounded';
 import { useTheme } from '@mui/material/styles';
 import { logout } from '../features/auth/authApi';
 import { useAuthStore, usePermission } from '../features/auth/authStore';
@@ -38,6 +39,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const canViewCmr = usePermission('CMR_VIEW');
   const canViewInventory = usePermission('STOCK_VIEW');
   const canViewSales = usePermission('SALES_VIEW');
+  const canViewDispatches = usePermission('DISPATCH_VIEW');
+  const canViewRegisters = canViewPurchases || canViewSales || canViewInventory || canViewDispatches;
   const canViewFinance = usePermission('SUPPLIER_PAYMENT_RECORD')
     || usePermission('BROKER_PAYMENT_RECORD')
     || usePermission('CUSTOMER_RECEIPT_RECORD')
@@ -139,6 +142,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
             <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><AccountBalanceWalletRounded /></ListItemIcon>
             <ListItemText primary="Payments & finance" primaryTypographyProps={{ fontWeight: 650 }} />
+          </ListItemButton>
+        )}
+        {canViewRegisters && (
+          <ListItemButton component={NavLink} to="/registers" onClick={() => setMobileOpen(false)}
+            sx={{ mt: 0.5, borderRadius: 2, color: '#fff', '&.active': { bgcolor: 'rgba(255,255,255,.12)' }, '&:hover': { bgcolor: 'rgba(255,255,255,.1)' } }}>
+            <ListItemIcon sx={{ color: '#D5B66F', minWidth: 40 }}><AssessmentRounded /></ListItemIcon>
+            <ListItemText primary="Registers" primaryTypographyProps={{ fontWeight: 650 }} />
           </ListItemButton>
         )}
       </List>

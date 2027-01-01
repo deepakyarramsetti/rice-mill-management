@@ -31,7 +31,6 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.jdbc.AutoConfigureTestDatabase;
 import org.springframework.boot.test.autoconfigure.orm.jpa.DataJpaTest;
@@ -46,14 +45,14 @@ import org.springframework.transaction.support.TransactionTemplate;
 @DataJpaTest(properties = {"spring.jpa.hibernate.ddl-auto=none", "spring.flyway.enabled=true"})
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({StockBalanceLockService.class, StockBalanceJpaTestConfiguration.class})
-@EnabledIfEnvironmentVariable(named = "STOCK_TEST_MYSQL_URL", matches = "jdbc:mysql:.*")
 @org.springframework.transaction.annotation.Transactional(propagation = Propagation.NOT_SUPPORTED)
 class StockBalanceLockServiceLocalMySqlTest {
+    private static final long MILL_ID = 94L;
+    private static final String MILL_CODE = "TEST-STOCK-LOCAL";
+
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", () -> System.getenv("STOCK_TEST_MYSQL_URL"));
-        registry.add("spring.datasource.username", () -> System.getenv("STOCK_TEST_MYSQL_USERNAME"));
-        registry.add("spring.datasource.password", () -> System.getenv("STOCK_TEST_MYSQL_PASSWORD"));
+        LocalMySqlTestDatabase.registerProperties(registry, MILL_ID);
     }
 
     @Autowired private PlatformTransactionManager transactionManager;
@@ -73,6 +72,7 @@ class StockBalanceLockServiceLocalMySqlTest {
         transactions = new TransactionTemplate(transactionManager);
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         records = transactions.execute(status -> {
+            LocalMySqlTestDatabase.ensureMill(entityManager, MILL_ID, MILL_CODE, "Local stock test mill");
             UserEntity user = new UserEntity();
             user.setUsername("local-stock-test-" + UUID.randomUUID());
             user.setPasswordHash("test-hash");
@@ -84,7 +84,7 @@ class StockBalanceLockServiceLocalMySqlTest {
             long warehouseId = createMaster(actorId, "WAREHOUSE");
             long secondWarehouseId = createMaster(actorId, "WAREHOUSE");
             CmrAgreementEntity agreement = entityManager.merge(new CmrAgreementEntity(
-                1, "T-" + UUID.randomUUID(), "Test owner", "T-" + UUID.randomUUID(),
+                MILL_ID, "T-" + UUID.randomUUID(), "Test owner", "T-" + UUID.randomUUID(),
                 null, new BigDecimal("30.0000"), BigDecimal.ZERO, actorId));
             entityManager.flush();
             return new LocalRecords(productId, secondProductId, packagingId, warehouseId,
@@ -103,11 +103,11 @@ class StockBalanceLockServiceLocalMySqlTest {
             () -> incrementCmrProduct(new BigDecimal("5.0000")));
 
         ProductStockBalanceEntity product = productBalances.findById(
-            new ProductBalanceKey(1, records.warehouseId(), records.productId())).orElseThrow();
+            new ProductBalanceKey(MILL_ID, records.warehouseId(), records.productId())).orElseThrow();
         PackagingStockBalanceEntity packaging = packagingBalances.findById(
-            new PackagingBalanceKey(1, records.warehouseId(), records.packagingId())).orElseThrow();
+            new PackagingBalanceKey(MILL_ID, records.warehouseId(), records.packagingId())).orElseThrow();
         CmrProductStockBalanceEntity cmr = cmrProductBalances.findById(new CmrProductStockBalanceId(
-            1L, records.agreementId(), records.warehouseId(), records.productId())).orElseThrow();
+            MILL_ID, records.agreementId(), records.warehouseId(), records.productId())).orElseThrow();
         assertEquals(0, new BigDecimal("3.0000").compareTo(product.getQuantityKg()));
         assertEquals(5, packaging.getPieces());
         assertEquals(0, new BigDecimal("9.0000").compareTo(cmr.getQuantityKg()));
@@ -116,9 +116,9 @@ class StockBalanceLockServiceLocalMySqlTest {
     @Test
     void concurrentUpdatesWithReversedItemOrderPreserveBothBalances() throws Exception {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1,
+            stockLocks.lockStockMasters(MILL_ID,
                 List.of(records.productId(), records.secondProductId()), List.of());
-            Map<ProductBalanceKey, ProductStockBalanceEntity> balances = stockLocks.lockProductBalances(1, List.of(
+            Map<ProductBalanceKey, ProductStockBalanceEntity> balances = stockLocks.lockProductBalances(MILL_ID, List.of(
                 productKey(records.productId()), productKey(records.secondProductId())), true);
             balances.get(productKey(records.productId())).setQuantityKg(new BigDecimal("5.0000"));
             balances.get(productKey(records.secondProductId())).setQuantityKg(new BigDecimal("8.0000"));
@@ -136,8 +136,8 @@ class StockBalanceLockServiceLocalMySqlTest {
     @Test
     void transferUpdatesBothLockedWarehouseBalances() {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(records.productId()), List.of());
-            Map<ProductBalanceKey, ProductStockBalanceEntity> balances = stockLocks.lockProductBalances(1, List.of(
+            stockLocks.lockStockMasters(MILL_ID, List.of(records.productId()), List.of());
+            Map<ProductBalanceKey, ProductStockBalanceEntity> balances = stockLocks.lockProductBalances(MILL_ID, List.of(
                 productKey(records.productId()),
                 productKeyAt(records.productId(), records.secondWarehouseId())), true);
             ProductStockBalanceEntity source = balances.get(productKey(records.productId()));
@@ -155,9 +155,9 @@ class StockBalanceLockServiceLocalMySqlTest {
     @Test
     void rollbackRemovesNewBalanceRow() {
         assertThrows(IllegalStateException.class, () -> transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(records.productId()), List.of());
+            stockLocks.lockStockMasters(MILL_ID, List.of(records.productId()), List.of());
             ProductBalanceKey key = productKey(records.productId());
-            ProductStockBalanceEntity balance = stockLocks.lockProductBalances(1, List.of(key), true).get(key);
+            ProductStockBalanceEntity balance = stockLocks.lockProductBalances(MILL_ID, List.of(key), true).get(key);
             balance.setQuantityKg(new BigDecimal("9.0000"));
             productBalances.save(balance);
             throw new IllegalStateException("force rollback");
@@ -172,15 +172,16 @@ class StockBalanceLockServiceLocalMySqlTest {
         concurrently(() -> incrementPackaging(2), () -> incrementPackaging(3));
 
         PackagingStockBalanceEntity balance = packagingBalances.findById(
-            new PackagingBalanceKey(1, records.warehouseId(), records.packagingId())).orElseThrow();
+            new PackagingBalanceKey(MILL_ID, records.warehouseId(), records.packagingId())).orElseThrow();
         assertEquals(10, balance.getPieces());
     }
 
     private void incrementProduct(BigDecimal quantity) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(records.productId()), List.of());
-            ProductBalanceKey key = new ProductBalanceKey(1, records.warehouseId(), records.productId());
-            ProductStockBalanceEntity balance = stockLocks.lockProductBalances(1, List.of(key), true).get(key);
+            stockLocks.lockStockMasters(MILL_ID, List.of(records.productId()), List.of());
+            ProductBalanceKey key = new ProductBalanceKey(MILL_ID, records.warehouseId(), records.productId());
+            ProductStockBalanceEntity balance =
+                stockLocks.lockProductBalances(MILL_ID, List.of(key), true).get(key);
             balance.setQuantityKg(balance.getQuantityKg().add(quantity));
             productBalances.save(balance);
         });
@@ -188,9 +189,10 @@ class StockBalanceLockServiceLocalMySqlTest {
 
     private void incrementPackaging(long pieces) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(), List.of(records.packagingId()));
-            PackagingBalanceKey key = new PackagingBalanceKey(1, records.warehouseId(), records.packagingId());
-            PackagingStockBalanceEntity balance = stockLocks.lockPackagingBalances(1, List.of(key), true).get(key);
+            stockLocks.lockStockMasters(MILL_ID, List.of(), List.of(records.packagingId()));
+            PackagingBalanceKey key = new PackagingBalanceKey(MILL_ID, records.warehouseId(), records.packagingId());
+            PackagingStockBalanceEntity balance =
+                stockLocks.lockPackagingBalances(MILL_ID, List.of(key), true).get(key);
             balance.setPieces(balance.getPieces() + pieces);
             packagingBalances.save(balance);
         });
@@ -198,10 +200,10 @@ class StockBalanceLockServiceLocalMySqlTest {
 
     private void incrementCmrProduct(BigDecimal quantity) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(records.productId()), List.of());
+            stockLocks.lockStockMasters(MILL_ID, List.of(records.productId()), List.of());
             CmrProductStockBalanceEntity balance = cmrProductBalances.findForUpdate(
-                1, records.agreementId(), records.warehouseId(), records.productId()).orElseGet(() ->
-                    cmrProductBalances.save(new CmrProductStockBalanceEntity(1, records.agreementId(),
+                MILL_ID, records.agreementId(), records.warehouseId(), records.productId()).orElseGet(() ->
+                    cmrProductBalances.save(new CmrProductStockBalanceEntity(MILL_ID, records.agreementId(),
                         records.warehouseId(), records.productId(), BigDecimal.ZERO)));
             balance.setQuantityKg(balance.getQuantityKg().add(quantity));
             cmrProductBalances.save(balance);
@@ -210,11 +212,11 @@ class StockBalanceLockServiceLocalMySqlTest {
 
     private void incrementProducts(List<Long> productIds) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, productIds, List.of());
+            stockLocks.lockStockMasters(MILL_ID, productIds, List.of());
             List<ProductBalanceKey> keys = new ArrayList<>();
             for (long productId : productIds) keys.add(productKey(productId));
             Map<ProductBalanceKey, ProductStockBalanceEntity> balances =
-                stockLocks.lockProductBalances(1, keys, true);
+                stockLocks.lockProductBalances(MILL_ID, keys, true);
             for (long productId : productIds) {
                 ProductBalanceKey key = productKey(productId);
                 ProductStockBalanceEntity balance = balances.get(key);
@@ -251,7 +253,7 @@ class StockBalanceLockServiceLocalMySqlTest {
     private long createMaster(long actorId, String type) {
         String suffix = UUID.randomUUID().toString().replace("-", "");
         return masters.saveAndFlush(new MasterRecordEntity(
-            1, type, suffix, "Local stock test " + suffix, Map.of(), true, actorId)).getId();
+            MILL_ID, type, suffix, "Local stock test " + suffix, Map.of(), true, actorId)).getId();
     }
 
     private ProductBalanceKey productKey(long productId) {
@@ -259,7 +261,7 @@ class StockBalanceLockServiceLocalMySqlTest {
     }
 
     private ProductBalanceKey productKeyAt(long productId, long warehouseId) {
-        return new ProductBalanceKey(1, warehouseId, productId);
+        return new ProductBalanceKey(MILL_ID, warehouseId, productId);
     }
 
     private void assertProductQuantity(long productId, String expected) {

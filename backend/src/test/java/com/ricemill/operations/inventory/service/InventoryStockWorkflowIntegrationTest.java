@@ -54,10 +54,9 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContext;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.testcontainers.containers.MySQLContainer;
-import org.testcontainers.junit.jupiter.Container;
-import org.testcontainers.junit.jupiter.Testcontainers;
+import org.springframework.security.authentication.TestingAuthenticationToken;
 
 @DataJpaTest(properties = {
     "spring.jpa.hibernate.ddl-auto=none",
@@ -65,20 +64,14 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Import({StockBalanceLockService.class, InventoryService.class, StockBalanceJpaTestConfiguration.class})
-@Testcontainers(disabledWithoutDocker = true)
 @org.springframework.transaction.annotation.Transactional(propagation = Propagation.NOT_SUPPORTED)
 class InventoryStockWorkflowIntegrationTest {
-    @Container
-    private static final MySQLContainer<?> MYSQL = new MySQLContainer<>("mysql:8.0.36")
-        .withDatabaseName("ricemill")
-        .withUsername("test")
-        .withPassword("test");
+    private static final long MILL_ID = 92L;
+    private static final String MILL_CODE = "TEST-INVENTORY";
 
     @DynamicPropertySource
     static void databaseProperties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
-        registry.add("spring.datasource.username", MYSQL::getUsername);
-        registry.add("spring.datasource.password", MYSQL::getPassword);
+        LocalMySqlTestDatabase.registerProperties(registry, MILL_ID);
     }
 
     @Autowired private PlatformTransactionManager transactionManager;
@@ -105,6 +98,7 @@ class InventoryStockWorkflowIntegrationTest {
         transactions = new TransactionTemplate(transactionManager);
         transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         records = transactions.execute(status -> {
+            LocalMySqlTestDatabase.ensureMill(entityManager, MILL_ID, MILL_CODE, "Inventory test mill");
             UserEntity user = new UserEntity();
             user.setUsername("inventory-workflow-" + UUID.randomUUID());
             user.setPasswordHash("test-hash");
@@ -117,8 +111,8 @@ class InventoryStockWorkflowIntegrationTest {
             return new TestRecords(actorId, user.getUsername(), productId, packagingId,
                 sourceWarehouseId, destinationWarehouseId);
         });
-        when(documentNumbers.nextNumber(eq(1L), eq("IMV"), any(LocalDate.class)))
-            .thenAnswer(invocation -> "TEST/INV/" + movementSequence.incrementAndGet());
+        when(documentNumbers.nextNumber(eq(MILL_ID), eq("IMV"), any(LocalDate.class)))
+            .thenAnswer(invocation -> "INV-" + UUID.randomUUID().toString().substring(0, 8));
     }
 
     @Test
@@ -266,17 +260,17 @@ class InventoryStockWorkflowIntegrationTest {
         assertDecimal("10.0000", productBalance(records.sourceWarehouseId()).getQuantityKg());
         assertEquals(0, ((Number) transactions.execute(status -> entityManager.createNativeQuery("""
             select count(*) from inventory_movements
-            where mill_id = 1 and item_id = :itemId and effective_date = :effectiveDate
-            """).setParameter("itemId", records.productId())
+            where mill_id = :millId and item_id = :itemId and effective_date = :effectiveDate
+            """).setParameter("millId", MILL_ID).setParameter("itemId", records.productId())
             .setParameter("effectiveDate", LocalDate.of(2026, 11, 4)).getSingleResult())).intValue());
     }
 
     private void seedProduct(long warehouseId, String quantity, String averageCost) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(records.productId()), List.of());
-            ProductBalanceKey key = new ProductBalanceKey(1, warehouseId, records.productId());
+            stockLocks.lockStockMasters(MILL_ID, List.of(records.productId()), List.of());
+            ProductBalanceKey key = new ProductBalanceKey(MILL_ID, warehouseId, records.productId());
             ProductStockBalanceEntity balance =
-                stockLocks.lockProductBalances(1, List.of(key), true).get(key);
+                stockLocks.lockProductBalances(MILL_ID, List.of(key), true).get(key);
             balance.setQuantityKg(new BigDecimal(quantity));
             balance.setAverageCostPerKg(new BigDecimal(averageCost));
             productBalances.save(balance);
@@ -285,10 +279,10 @@ class InventoryStockWorkflowIntegrationTest {
 
     private void seedPackaging(long warehouseId, long pieces) {
         transactions.executeWithoutResult(status -> {
-            stockLocks.lockStockMasters(1, List.of(), List.of(records.packagingId()));
-            PackagingBalanceKey key = new PackagingBalanceKey(1, warehouseId, records.packagingId());
+            stockLocks.lockStockMasters(MILL_ID, List.of(), List.of(records.packagingId()));
+            PackagingBalanceKey key = new PackagingBalanceKey(MILL_ID, warehouseId, records.packagingId());
             PackagingStockBalanceEntity balance =
-                stockLocks.lockPackagingBalances(1, List.of(key), true).get(key);
+                stockLocks.lockPackagingBalances(MILL_ID, List.of(key), true).get(key);
             balance.setPieces(pieces);
             packagingBalances.save(balance);
         });
@@ -307,12 +301,12 @@ class InventoryStockWorkflowIntegrationTest {
 
     private ProductStockBalanceEntity productBalance(long warehouseId) {
         return transactions.execute(status -> productBalances.findById(
-            new ProductBalanceKey(1, warehouseId, records.productId())).orElseThrow());
+            new ProductBalanceKey(MILL_ID, warehouseId, records.productId())).orElseThrow());
     }
 
     private PackagingStockBalanceEntity packagingBalance(long warehouseId) {
         return transactions.execute(status -> packagingBalances.findById(
-            new PackagingBalanceKey(1, warehouseId, records.packagingId())).orElseThrow());
+            new PackagingBalanceKey(MILL_ID, warehouseId, records.packagingId())).orElseThrow());
     }
 
     private void assertAdjustmentLedger(long movementId, String delta, String cost) {
@@ -336,14 +330,15 @@ class InventoryStockWorkflowIntegrationTest {
 
     private long createMaster(long actorId, String type) {
         String suffix = UUID.randomUUID().toString().replace("-", "");
-        return masters.saveAndFlush(new MasterRecordEntity(1, type, suffix,
+        return masters.saveAndFlush(new MasterRecordEntity(MILL_ID, type, suffix,
             "Inventory test " + suffix, Map.of(), true, actorId)).getId();
     }
 
     private <T> T withAuthentication(java.util.concurrent.Callable<T> operation) {
         var previous = SecurityContextHolder.getContext();
-        SecurityContextHolder.getContext().setAuthentication(
-            new UsernamePasswordAuthenticationToken(records.username(), "test"));
+        SecurityContext context = SecurityContextHolder.createEmptyContext();
+        context.setAuthentication(new TestingAuthenticationToken(records.username(), "test", "ROLE_TEST"));
+        SecurityContextHolder.setContext(context);
         try {
             return operation.call();
         } catch (RuntimeException exception) {

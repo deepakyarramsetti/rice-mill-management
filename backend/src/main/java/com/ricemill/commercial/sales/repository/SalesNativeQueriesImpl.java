@@ -31,7 +31,7 @@ public class SalesNativeQueriesImpl extends NativeQuerySupport implements SalesN
         return query("Q020", (row, index) -> new InvoiceSummary(
                 row.getLong("id"),
                 row.getString("invoice_number"),
-                row.getDate("invoice_date").toLocalDate(),
+                row.getDate("invoice_date") == null ? null : row.getDate("invoice_date").toLocalDate(),
                 row.getString("customer_name"),
                 row.getBigDecimal("total_amount"),
                 row.getString("status"),

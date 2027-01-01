@@ -15,6 +15,8 @@ import com.ricemill.commercial.sales.dto.MillStateRequest;
 import com.ricemill.commercial.sales.dto.OrderDetail;
 import com.ricemill.commercial.sales.dto.OrderSummary;
 import com.ricemill.commercial.sales.dto.ReturnResult;
+import com.ricemill.commercial.sales.dto.UpdateInvoiceDraftRequest;
+import com.ricemill.commercial.sales.dto.CancelDispatchRequest;
 import com.ricemill.commercial.sales.service.SalesService;
 import jakarta.validation.Valid;
 import java.time.LocalDate;
@@ -105,6 +107,28 @@ public class SalesController {
     @PreAuthorize("hasAuthority('SALES_VIEW')")
     public ApiResponse<InvoiceDetail> invoice(@PathVariable long id) {
         return ApiResponse.success(service.invoiceDetail(id));
+    }
+
+    @PutMapping("/invoices/{id}/draft")
+    @PreAuthorize("hasAuthority('SALES_CREATE')")
+    public ApiResponse<InvoiceDetail> updateDraft(
+        @PathVariable long id, @Valid @RequestBody UpdateInvoiceDraftRequest request
+    ) {
+        return ApiResponse.success(service.updateDraftInvoice(id, request));
+    }
+
+    @PostMapping("/invoices/{id}/finalize")
+    @PreAuthorize("hasAuthority('SALES_INVOICE_FINALIZE')")
+    public ApiResponse<InvoiceDetail> finalizeInvoice(@PathVariable long id) {
+        return ApiResponse.success(service.finalizeInvoice(id));
+    }
+
+    @PostMapping("/dispatches/{id}/cancel")
+    @PreAuthorize("hasAuthority('DISPATCH_COMPLETE')")
+    public ApiResponse<InvoiceDetail> cancelDispatch(
+        @PathVariable long id, @Valid @RequestBody CancelDispatchRequest request
+    ) {
+        return ApiResponse.success(service.cancelDispatch(id, request.reason()));
     }
 
     @PostMapping("/invoices/{id}/returns")

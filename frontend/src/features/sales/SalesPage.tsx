@@ -9,6 +9,7 @@ import { usePermission } from '../auth/authStore';
 import {
   cancelSalesOrder, createSalesOrder, loadSalesInvoice, loadSalesInvoices, loadSalesLookups,
   loadSalesOrder, loadSalesOrders, loadSalesDispatches, postSalesDispatch, postSalesReturn, updateMillState,
+  updateSalesInvoiceDraft, finalizeSalesInvoice, cancelSalesDispatch,
 } from './salesApi';
 
 const today = () => {
@@ -56,6 +57,7 @@ export default function SalesPage() {
   const canCompleteDispatch = usePermission('DISPATCH_COMPLETE');
   const canViewDispatch = usePermission('DISPATCH_VIEW');
   const canReturnSales = usePermission('SALES_RETURN');
+  const canFinalizeInvoice = usePermission('SALES_INVOICE_FINALIZE');
   const lookups = useQuery({ queryKey: ['sales', 'lookups'], queryFn: loadSalesLookups });
   const orders = useQuery({ queryKey: ['sales', 'orders'], queryFn: loadSalesOrders });
   const invoices = useQuery({ queryKey: ['sales', 'invoices'], queryFn: loadSalesInvoices });
@@ -79,6 +81,9 @@ export default function SalesPage() {
   const [ewayBillNumber, setEwayBillNumber] = useState('');
   const [cancelReason, setCancelReason] = useState('');
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<number | null>(null);
+  const [draftRemarks, setDraftRemarks] = useState('');
+  const [draftInvoiceLines, setDraftInvoiceLines] = useState<Record<number, { ratePerKg: string; discountAmount: string }>>({});
+  const [dispatchCancelReason, setDispatchCancelReason] = useState('');
   const [returnLineId, setReturnLineId] = useState('');
   const [returnQuantity, setReturnQuantity] = useState('');
   const [returnReason, setReturnReason] = useState('');
@@ -109,6 +114,14 @@ export default function SalesPage() {
     ])));
   }, [orderDetail.data]);
 
+  useEffect(() => {
+    if (!invoiceDetail.data) return;
+    setDraftRemarks(invoiceDetail.data.remarks ?? '');
+    setDraftInvoiceLines(Object.fromEntries(invoiceDetail.data.lines.map((line) => [
+      line.id, { ratePerKg: String(line.ratePerKg), discountAmount: String(line.discountAmount) },
+    ])));
+  }, [invoiceDetail.data]);
+
   const refresh = async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['sales', 'orders'] }),
@@ -132,7 +145,7 @@ export default function SalesPage() {
   const dispatchMutation = useMutation({
     mutationFn: ({ id, body }: { id: number; body: Parameters<typeof postSalesDispatch>[1] }) => postSalesDispatch(id, body),
     onSuccess: async (result) => {
-      setSuccess(`Dispatch ${result.dispatchNumber} posted. Invoice ${result.invoiceNumber} total: ${currency(result.invoiceTotal)}.`);
+      setSuccess(`Dispatch ${result.dispatchNumber} posted. Draft invoice ${result.invoiceId} has no final number. Draft total: ${currency(result.invoiceTotal)}.`);
       setVehicleNumber('');
       setDriverName('');
       setTareWeight('');
@@ -156,6 +169,41 @@ export default function SalesPage() {
       setReturnReason('');
       await refresh();
       if (selectedInvoiceId) await client.invalidateQueries({ queryKey: ['sales', 'invoice', selectedInvoiceId] });
+    },
+  });
+
+  const draftMutation = useMutation({
+    mutationFn: () => selectedInvoiceId == null ? Promise.reject(new Error('No draft selected'))
+      : updateSalesInvoiceDraft(selectedInvoiceId, {
+          remarks: draftRemarks,
+          lines: invoice?.lines.map((line) => ({
+            invoiceLineId: line.id,
+            ratePerKg: Number(draftInvoiceLines[line.id]?.ratePerKg ?? line.ratePerKg),
+            discountAmount: Number(draftInvoiceLines[line.id]?.discountAmount ?? line.discountAmount),
+          })) ?? [],
+        }),
+    onSuccess: async () => {
+      setSuccess('Draft invoice recalculated and updated.');
+      await refresh();
+      if (selectedInvoiceId) await client.invalidateQueries({ queryKey: ['sales', 'invoice', selectedInvoiceId] });
+    },
+  });
+  const finalizeMutation = useMutation({
+    mutationFn: () => selectedInvoiceId == null
+      ? Promise.reject(new Error('No invoice selected')) : finalizeSalesInvoice(selectedInvoiceId),
+    onSuccess: async (result) => {
+      setSuccess(`Invoice finalized as ${result.invoiceNumber}.`);
+      await refresh();
+      if (selectedInvoiceId) await client.invalidateQueries({ queryKey: ['sales', 'invoice', selectedInvoiceId] });
+    },
+  });
+  const cancelDispatchMutation = useMutation({
+    mutationFn: (dispatchId: number) => cancelSalesDispatch(dispatchId, dispatchCancelReason),
+    onSuccess: async () => {
+      setSuccess('Dispatch cancelled and stock restored.');
+      setDispatchCancelReason('');
+      await refresh();
+      setSelectedInvoiceId(null);
     },
   });
 
@@ -211,7 +259,7 @@ export default function SalesPage() {
 
   const activeError = lookups.error ?? orders.error ?? invoices.error ?? dispatches.error ?? orderDetail.error ?? invoiceDetail.error
     ?? createMutation.error ?? dispatchMutation.error ?? cancelMutation.error ?? returnMutation.error
-    ?? millStateMutation.error;
+    ?? draftMutation.error ?? finalizeMutation.error ?? cancelDispatchMutation.error ?? millStateMutation.error;
   const loading = lookups.isLoading || orders.isLoading || invoices.isLoading || (canViewDispatch && dispatches.isLoading);
   const invoice = invoiceDetail.data;
   const returnLine = invoice?.lines.find((line) => line.id === Number(returnLineId));
@@ -319,7 +367,7 @@ export default function SalesPage() {
                 </Stack>
                 <Typography color="text.secondary">Net dispatch: {netWeight.toLocaleString('en-IN')} kg. Gross minus tare must equal dispatched quantity.</Typography>
                 <Button variant="contained" disabled={dispatchMutation.isPending || !netWeight || !vehicleNumber || !tareWeight}
-                  onClick={submitDispatch}>Post dispatch and generate invoice</Button>
+                  onClick={submitDispatch}>Post dispatch and create draft invoice</Button>
               </Stack>
             </CardContent></Card>
           )}
@@ -335,22 +383,27 @@ export default function SalesPage() {
                 <TableCell>{row.dispatchNumber}</TableCell><TableCell>{row.dispatchDate}</TableCell>
                 <TableCell>{row.orderNumber} · {row.customerName}</TableCell><TableCell>{row.vehicleNumber}</TableCell>
                 <TableCell align="right">{row.netWeightKg.toLocaleString('en-IN')}</TableCell>
-                <TableCell>{row.ewayBillNumber ?? '—'}</TableCell><TableCell>{row.invoiceNumber}</TableCell>
+                <TableCell>{row.ewayBillNumber ?? '—'}</TableCell><TableCell>{row.invoiceNumber ?? `DRAFT #${row.id}`}</TableCell>
               </TableRow>)}
               {!dispatches.data?.length && <TableRow><TableCell colSpan={7}>No dispatches yet.</TableCell></TableRow>}
             </TableBody></Table>
           </CardContent></Card>}
 
           <Card><CardContent>
-            <Typography variant="h6" mb={1.5}>GST invoices and sales returns</Typography>
+            <Typography variant="h6" mb={1.5}>Sales invoices and returns</Typography>
+            {(invoices.data ?? []).filter((row) => row.status === 'DRAFT').length > 0 && <Alert severity="warning" sx={{ mb: 1.5 }}>
+              Pending drafts: {(invoices.data ?? []).filter((row) => row.status === 'DRAFT').map((row) => `DRAFT #${row.id}`).join(', ')}
+            </Alert>}
             <Table size="small"><TableHead><TableRow>
               <TableCell>Invoice</TableCell><TableCell>Date</TableCell><TableCell>Customer</TableCell>
               <TableCell>Dispatch</TableCell><TableCell align="right">Total</TableCell><TableCell>Status</TableCell>
             </TableRow></TableHead><TableBody>
               {(invoices.data ?? []).map((row) => (
                 <TableRow key={row.id} hover>
-                  <TableCell><Button onClick={() => setSelectedInvoiceId(row.id)}>{row.invoiceNumber}</Button></TableCell>
-                  <TableCell>{row.invoiceDate}</TableCell><TableCell>{row.customerName}</TableCell>
+                  <TableCell><Button onClick={() => setSelectedInvoiceId(row.id)}>
+                    {row.invoiceNumber ?? `DRAFT #${row.id}`}
+                  </Button></TableCell>
+                  <TableCell>{row.invoiceDate ?? '—'}</TableCell><TableCell>{row.customerName}</TableCell>
                   <TableCell>{row.dispatchNumber}</TableCell><TableCell align="right">{currency(row.totalAmount)}</TableCell>
                   <TableCell>{row.status}</TableCell>
                 </TableRow>
@@ -361,11 +414,11 @@ export default function SalesPage() {
         </>
       )}
       <Dialog open={selectedInvoiceId !== null} onClose={() => setSelectedInvoiceId(null)} fullWidth maxWidth="md">
-        <DialogTitle>Invoice {invoice?.invoiceNumber ?? ''}</DialogTitle>
+        <DialogTitle>{invoice?.status === 'DRAFT' ? `Draft invoice #${invoice.id}` : `Invoice ${invoice?.invoiceNumber ?? ''}`}</DialogTitle>
         <DialogContent>
           {invoiceDetail.isLoading ? <CircularProgress /> : invoice && (
             <Stack spacing={1.5} mt={1}>
-              <Typography>{invoice.customerName} · GSTIN {invoice.customerGstin ?? 'Unregistered'} · {invoice.invoiceDate}</Typography>
+              <Typography>{invoice.customerName} · GSTIN {invoice.customerGstin ?? 'Unregistered'} · {invoice.invoiceDate ?? 'Invoice date set at finalization'}</Typography>
               <Table size="small"><TableHead><TableRow><TableCell>Product / HSN</TableCell><TableCell>Qty kg</TableCell>
                 <TableCell>Taxable</TableCell><TableCell>Tax</TableCell><TableCell>Returnable kg</TableCell></TableRow></TableHead>
                 <TableBody>{invoice.lines.map((line) => <TableRow key={line.id}>
@@ -376,24 +429,66 @@ export default function SalesPage() {
                 </TableRow>)}</TableBody></Table>
               <Typography>CGST {currency(invoice.cgstAmount)} · SGST {currency(invoice.sgstAmount)} · IGST {currency(invoice.igstAmount)}</Typography>
               <Typography variant="h6">Invoice total: {currency(invoice.totalAmount)}</Typography>
+              {invoice.status === 'DRAFT' && (
+                <Stack spacing={1.5}>
+                  <Alert severity="warning">DRAFT — no final invoice number or GST/report inclusion.</Alert>
+                  {canCreateSales && <>
+                    <TextField label="Invoice remarks" multiline minRows={2} value={draftRemarks}
+                      onChange={(event) => setDraftRemarks(event.target.value)} />
+                    {invoice.lines.map((line) => (
+                      <Stack key={line.id} direction={{ xs: 'column', md: 'row' }} spacing={1}>
+                        <Typography sx={{ flex: 1, alignSelf: 'center' }}>{line.productName} · {line.quantityKg} kg</Typography>
+                        <TextField label="Rate / kg" type="number" value={draftInvoiceLines[line.id]?.ratePerKg ?? line.ratePerKg}
+                          onChange={(event) => setDraftInvoiceLines((current) => ({
+                            ...current, [line.id]: { ...current[line.id], ratePerKg: event.target.value },
+                          }))} />
+                        <TextField label="Discount" type="number" value={draftInvoiceLines[line.id]?.discountAmount ?? line.discountAmount}
+                          onChange={(event) => setDraftInvoiceLines((current) => ({
+                            ...current, [line.id]: { ...current[line.id], discountAmount: event.target.value },
+                          }))} />
+                      </Stack>
+                    ))}
+                    <Button variant="outlined" disabled={draftMutation.isPending} onClick={() => draftMutation.mutate()}>
+                      Recalculate draft
+                    </Button>
+                  </>}
+                  <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                    {canFinalizeInvoice && <Button variant="contained" disabled={finalizeMutation.isPending}
+                      onClick={() => finalizeMutation.mutate()}>
+                      Finalize invoice
+                    </Button>}
+                  </Stack>
+                  {canCompleteDispatch && <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                    <TextField label="Dispatch cancellation reason" value={dispatchCancelReason}
+                      onChange={(event) => setDispatchCancelReason(event.target.value)} />
+                    <Button color="error" variant="outlined"
+                      disabled={!dispatchCancelReason.trim() || cancelDispatchMutation.isPending}
+                      onClick={() => cancelDispatchMutation.mutate(invoice.dispatchId)}>
+                      Cancel dispatch
+                    </Button>
+                  </Stack>}
+                </Stack>
+              )}
               <Button variant="outlined" onClick={() => window.open(`/sales/invoices/${invoice.id}/print`, '_blank', 'noopener')}>
                 Print invoice
               </Button>
-              <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
-                <TextField select label="Return line" value={returnLineId} onChange={(event) => setReturnLineId(event.target.value)} fullWidth>
-                  {invoice.lines.filter((line) => line.returnableQuantityKg > 0).map((line) => (
-                    <MenuItem key={line.id} value={line.id}>{line.productName} — {line.returnableQuantityKg} kg available</MenuItem>
-                  ))}
-                </TextField>
-                <TextField label="Return kg" type="number" value={returnQuantity} onChange={(event) => setReturnQuantity(event.target.value)} />
-              </Stack>
-              <TextField label="Return reason" value={returnReason} onChange={(event) => setReturnReason(event.target.value)} />
-              {canReturnSales && <Button variant="outlined" disabled={!returnLine || !returnReason.trim() || !returnQuantity
-                || Number(returnQuantity) > (returnLine?.returnableQuantityKg ?? 0) || returnMutation.isPending}
-                onClick={() => invoice && returnMutation.mutate({
-                  id: invoice.id,
-                  body: { returnDate: today(), reason: returnReason, lines: [{ invoiceLineId: Number(returnLineId), quantityKg: Number(returnQuantity) }] },
-                })}>Post sales return</Button>}
+              {invoice.status === 'POSTED' && <>
+                <Stack direction={{ xs: 'column', md: 'row' }} spacing={1}>
+                  <TextField select label="Return line" value={returnLineId} onChange={(event) => setReturnLineId(event.target.value)} fullWidth>
+                    {invoice.lines.filter((line) => line.returnableQuantityKg > 0).map((line) => (
+                      <MenuItem key={line.id} value={line.id}>{line.productName} — {line.returnableQuantityKg} kg available</MenuItem>
+                    ))}
+                  </TextField>
+                  <TextField label="Return kg" type="number" value={returnQuantity} onChange={(event) => setReturnQuantity(event.target.value)} />
+                </Stack>
+                <TextField label="Return reason" value={returnReason} onChange={(event) => setReturnReason(event.target.value)} />
+                {canReturnSales && <Button variant="outlined" disabled={!returnLine || !returnReason.trim() || !returnQuantity
+                  || Number(returnQuantity) > (returnLine?.returnableQuantityKg ?? 0) || returnMutation.isPending}
+                  onClick={() => invoice && returnMutation.mutate({
+                    id: invoice.id,
+                    body: { returnDate: today(), reason: returnReason, lines: [{ invoiceLineId: Number(returnLineId), quantityKg: Number(returnQuantity) }] },
+                  })}>Post sales return</Button>}
+              </>}
             </Stack>
           )}
         </DialogContent>

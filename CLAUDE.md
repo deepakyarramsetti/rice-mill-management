@@ -52,4 +52,4 @@ Master-data access requires `MASTER_DATA_VIEW`; create/update/soft-delete requir
 
 ## Run and test
 
-See `README.md` for prerequisites, environment variables, Docker startup, frontend/backend commands, and tests. Do not commit credentials or production secrets.
+See `README.md` for prerequisites, local MySQL configuration, Amazon RDS production configuration, frontend/backend commands, and tests. Do not commit credentials or production secrets.

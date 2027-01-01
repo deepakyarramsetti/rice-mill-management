@@ -63,5 +63,5 @@ Replace the placeholder dashboard with real totals: today's purchases and sales,
 Add a period-lock screen (API already exists). Hide production and CMR unless enabled in settings.
 
 ### 12. Deployment and testing
-Backend and frontend Dockerfiles, nginx config, full Docker Compose, production guide, and end-to-end test on a clean database:
+Document local MySQL development and testing, Amazon RDS for MySQL production deployment, and an end-to-end test against a dedicated local test database. Do not use Docker or Testcontainers. Tests must never clean or drop a database:
 purchase, weighment, quality, stock, sales order, dispatch, draft bill, finalize, receipt, registers.

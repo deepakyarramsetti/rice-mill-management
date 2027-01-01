@@ -1,7 +1,9 @@
 package com.ricemill.commercial.persistence;
 
 import java.math.BigDecimal;
+import java.sql.Blob;
 import java.sql.Date;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.Locale;
 import java.util.Map;
@@ -27,6 +29,26 @@ public final class CommercialRow {
     public int getInt(String column) {
         Object value = value(column);
         return value == null ? 0 : ((Number) value).intValue();
+    }
+
+    public boolean getBoolean(String column) {
+        Object value = value(column);
+        if (value instanceof Boolean result) return result;
+        return value != null && ((Number) value).intValue() != 0;
+    }
+
+    public byte[] getBytes(String column) {
+        Object value = value(column);
+        if (value == null) return null;
+        if (value instanceof byte[] bytes) return bytes;
+        if (value instanceof Blob blob) {
+            try {
+                return blob.getBytes(1, Math.toIntExact(blob.length()));
+            } catch (SQLException exception) {
+                throw new IllegalStateException("Could not read binary column " + column + ".", exception);
+            }
+        }
+        throw new IllegalStateException("Column " + column + " is not binary data.");
     }
 
     public BigDecimal getBigDecimal(String column) {

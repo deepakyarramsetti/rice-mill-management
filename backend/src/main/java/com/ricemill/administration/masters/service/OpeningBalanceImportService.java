@@ -20,6 +20,7 @@ import com.ricemill.operations.inventory.entity.ProductStockBalanceEntity;
 import com.ricemill.operations.inventory.repository.PackagingStockBalanceRepository;
 import com.ricemill.operations.inventory.repository.ProductStockBalanceRepository;
 import com.ricemill.operations.inventory.service.StockBalanceLockService;
+import org.springframework.beans.factory.annotation.Value;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -44,7 +45,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class OpeningBalanceImportService {
-    private static final long MILL_ID = 1L;
+    private final long millId;
     private static final List<String> HEADERS = List.of(
         "balanceType", "masterType", "masterCode", "amount", "direction",
         "quantityKg", "bagCount", "pieces", "warehouseCode"
@@ -68,7 +69,8 @@ public class OpeningBalanceImportService {
                                        PackagingStockBalanceRepository packagingBalances,
                                        PackagingStockTransactionJpaRepository packagingTransactions,
                                        MasterAuditLogJpaRepository auditLogs, UserJpaRepository users,
-                                       StockBalanceLockService stockLocks) {
+                                       StockBalanceLockService stockLocks,
+                                       @Value("${ricemill.single-mill-id:1}") long millId) {
         this.batches = batches;
         this.entries = entries;
         this.masterRecords = masterRecords;
@@ -79,6 +81,7 @@ public class OpeningBalanceImportService {
         this.auditLogs = auditLogs;
         this.users = users;
         this.stockLocks = stockLocks;
+        this.millId = millId;
     }
 
     @Transactional
@@ -129,7 +132,7 @@ public class OpeningBalanceImportService {
         int errorCount = (int) rows.stream().filter(row -> !row.errors().isEmpty()).count();
         int validCount = rows.size() - errorCount;
         long actorId = currentUserId();
-        ImportBatch batch = batches.saveAndFlush(new ImportBatch(MILL_ID, actorId, "PREVIEWED", rows.size(),
+        ImportBatch batch = batches.saveAndFlush(new ImportBatch(millId, actorId, "PREVIEWED", rows.size(),
             validCount, errorCount, rows));
         return new ImportPreview(batch.getId(), rows.size(), validCount, errorCount, rows, errorCount == 0);
     }
@@ -137,7 +140,7 @@ public class OpeningBalanceImportService {
     @Transactional
     public ImportResult commit(long batchId) {
         long actorId = currentUserId();
-        ImportBatch batch = batches.findForCommit(batchId, MILL_ID, actorId)
+        ImportBatch batch = batches.findForCommit(batchId, millId, actorId)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Import preview not found."));
         if (!"PREVIEWED".equals(batch.getStatus())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "This import has already been committed.");
@@ -156,52 +159,52 @@ public class OpeningBalanceImportService {
             ValidatedBalance balance = resolvedBalances.get(index);
             if ("PRODUCT".equals(row.masterType())) {
                 productIds.add(balance.masterId());
-                productKeys.add(new ProductBalanceKey(MILL_ID, balance.warehouseId(), balance.masterId()));
+                productKeys.add(new ProductBalanceKey(millId, balance.warehouseId(), balance.masterId()));
             } else if ("PACKAGING".equals(row.masterType())) {
                 packagingIds.add(balance.masterId());
-                packagingKeys.add(new PackagingBalanceKey(MILL_ID, balance.warehouseId(), balance.masterId()));
+                packagingKeys.add(new PackagingBalanceKey(millId, balance.warehouseId(), balance.masterId()));
             }
         }
-        stockLocks.lockStockMasters(MILL_ID, productIds, packagingIds);
+        stockLocks.lockStockMasters(millId, productIds, packagingIds);
         Map<ProductBalanceKey, ProductStockBalanceEntity> lockedProducts =
-            stockLocks.lockProductBalances(MILL_ID, productKeys, true);
+            stockLocks.lockProductBalances(millId, productKeys, true);
         Map<PackagingBalanceKey, PackagingStockBalanceEntity> lockedPackaging =
-            stockLocks.lockPackagingBalances(MILL_ID, packagingKeys, true);
+            stockLocks.lockPackagingBalances(millId, packagingKeys, true);
 
         for (int index = 0; index < batch.getRows().size(); index++) {
             ImportRow row = batch.getRows().get(index);
             ValidatedBalance balance = resolvedBalances.get(index);
             try {
                 OpeningBalanceEntryEntity entry = entries.saveAndFlush(new OpeningBalanceEntryEntity(
-                    MILL_ID, row.balanceType(), balance.masterId(), balance.warehouseId(), row.amount(),
+                    millId, row.balanceType(), balance.masterId(), balance.warehouseId(), row.amount(),
                     row.direction(), row.quantityKg(), row.bagCount(), row.pieces(), batchId, actorId));
                 Long entryId = entry.getId();
                 if ("STOCK".equals(row.balanceType()) && "PRODUCT".equals(row.masterType())) {
-                    ProductBalanceKey key = new ProductBalanceKey(MILL_ID, balance.warehouseId(), balance.masterId());
+                    ProductBalanceKey key = new ProductBalanceKey(millId, balance.warehouseId(), balance.masterId());
                     ProductStockBalanceEntity stock = lockedProducts.get(key);
                     stock.setQuantityKg(stock.getQuantityKg().add(row.quantityKg()));
                     productBalances.save(stock);
                     if (row.quantityKg().signum() > 0) {
                         productTransactions.save(new com.ricemill.administration.masters.entity.ProductStockTransactionEntity(
-                            MILL_ID, balance.warehouseId(), balance.masterId(), entryId, row.quantityKg()));
+                            millId, balance.warehouseId(), balance.masterId(), entryId, row.quantityKg()));
                     }
                 }
                 if ("STOCK".equals(row.balanceType()) && "PACKAGING".equals(row.masterType())) {
-                    PackagingBalanceKey key = new PackagingBalanceKey(MILL_ID, balance.warehouseId(), balance.masterId());
+                    PackagingBalanceKey key = new PackagingBalanceKey(millId, balance.warehouseId(), balance.masterId());
                     PackagingStockBalanceEntity stock = lockedPackaging.get(key);
                     stock.setPieces(stock.getPieces() + row.pieces());
                     packagingBalances.save(stock);
                     packagingTransactions.save(new com.ricemill.administration.masters.entity.PackagingStockTransactionEntity(
-                        MILL_ID, balance.warehouseId(), balance.masterId(), row.pieces(), entryId, actorId));
+                        millId, balance.warehouseId(), balance.masterId(), row.pieces(), entryId, actorId));
                 }
             } catch (DataIntegrityViolationException exception) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "An opening balance was added for this master after the preview. Upload a fresh workbook.", exception);
             }
         }
-        int updated = batches.markCommitted(batchId, MILL_ID, actorId);
+        int updated = batches.markCommitted(batchId, millId, actorId);
         if (updated != 1) throw new ResponseStatusException(HttpStatus.CONFLICT, "The import preview is no longer available.");
-        auditLogs.insertOpeningBalanceImportAudit(MILL_ID, actorId, Long.toString(batchId), batch.getRowCount());
+        auditLogs.insertOpeningBalanceImportAudit(millId, actorId, Long.toString(batchId), batch.getRowCount());
         return new ImportResult(batchId, batch.getRowCount(), "COMMITTED");
     }
 
@@ -269,7 +272,7 @@ public class OpeningBalanceImportService {
             if (masterId != null && ("SUPPLIER".equals(type) || "CUSTOMER".equals(type) || "STOCK".equals(type))) {
                 String key = type + ":" + masterId + ":" + (warehouseId == null ? 0 : warehouseId);
                 if (!seen.add(key)) errors.add("This master and warehouse appear more than once in the workbook.");
-                if (entries.countExisting(MILL_ID, type, masterId, warehouseId) > 0) {
+                if (entries.countExisting(millId, type, masterId, warehouseId) > 0) {
                     errors.add("An opening balance is already recorded for this master and warehouse.");
                 }
             }
@@ -340,7 +343,7 @@ public class OpeningBalanceImportService {
         if (type == null || code == null || !Set.of("SUPPLIER", "CUSTOMER", "PRODUCT", "PACKAGING", "WAREHOUSE").contains(type)) {
             return null;
         }
-        return masterRecords.findActiveIdByCode(MILL_ID, type, code).orElse(null);
+        return masterRecords.findActiveIdByCode(millId, type, code).orElse(null);
     }
 
     private String normalize(String value) {

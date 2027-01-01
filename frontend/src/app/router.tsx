@@ -19,6 +19,7 @@ const SalesPage = lazy(() => import('../features/sales/SalesPage'));
 const SalesInvoicePrintPage = lazy(() => import('../features/sales/SalesInvoicePrintPage'));
 const FinancePage = lazy(() => import('../features/finance/FinancePage'));
 const CmrPage = lazy(() => import('../features/cmr/CmrPage'));
+const RegistersPage = lazy(() => import('../features/registers/RegistersPage'));
 
 function RequirePermission({ permission, children }: { permission: string | string[]; children: React.ReactNode }) {
   const allowed = useAuthStore((state) => {
@@ -87,6 +88,9 @@ export const router = createBrowserRouter([
       { path: 'inventory', element: <RequirePermission permission="STOCK_VIEW"><InventoryPage /></RequirePermission> },
       { path: 'sales', element: <RequirePermission permission="SALES_VIEW"><SalesPage /></RequirePermission> },
       { path: 'sales/invoices/:id/print', element: <RequirePermission permission="SALES_VIEW"><SalesInvoicePrintPage /></RequirePermission> },
+      { path: 'registers', element: <RequirePermission permission={[
+        'PURCHASE_VIEW', 'SALES_VIEW', 'STOCK_VIEW', 'DISPATCH_VIEW',
+      ]}><RegistersPage /></RequirePermission> },
       { path: 'finance', element: <RequirePermission permission={[
         'SUPPLIER_PAYMENT_RECORD', 'BROKER_PAYMENT_RECORD', 'CUSTOMER_RECEIPT_RECORD', 'EXPENSE_MANAGE',
         'REPORT_VIEW_FINANCIAL',
